@@ -9,8 +9,19 @@ DEFAULTS = {
     "names": {},
     "mikrotik": {"user": "monitor", "key": None, "routers": []},
     "ports": {"gnmap_file": None, "exclude": [], "nmap_args": ["-F", "--open", "-n"]},
-    "syslog": {"listen": "0.0.0.0:5514", "file": None, "ignore": ["user monitor"]},
-    "notify": {"mode": "log", "telegram_chat_id": None},
+    "syslog": {
+        "listen": "0.0.0.0:5514",
+        "file": None,
+        "ignore": ["user monitor"],
+        "service_users": ["monitor", "api_read"],
+        "home_dhcp_servers": ["defconf"],
+    },
+    "zones": {"iot": [], "infra": []},
+    "watch": {},
+    "watch_misses": 2,
+    "dahua": {"hosts": [], "auth": "digest"},
+    "airos": {"radios": []},
+    "notify": {"mode": "log", "telegram_chat_id": None, "prefix": ""},
 }
 
 
@@ -21,3 +32,7 @@ def load(path: str | None = None) -> dict:
     for k, v in DEFAULTS.items():
         cfg[k] = {**v, **(data.get(k) or {})} if isinstance(v, dict) and k != "names" else data.get(k, v)
     return cfg
+
+
+def zone_of(cfg: dict, ip: str) -> str:
+    return next((z for z in ("iot", "infra") if ip in cfg["zones"][z]), "home")

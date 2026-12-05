@@ -5,6 +5,9 @@
  routers ──>│ mikrotik (SSH, read-only user)     │
  nmap    ──>│ ports (nmap -F, or a gnmap file)   │──> events ──> rules/dedup ──> incidents ──> notifiers
  syslog  ──>│ syslog (UDP, or tail a log file)   │      (SQLite)                 NS-MMDD-NNN   log / Telegram
+  probe   ──>│ probe (TCP connect to `watch`)     │
+  Dahua   ──>│ dahua (2 read-only CGI GETs)       │
+  airOS   ──>│ airos (web session, brmacs.cgi)    │
             └────────────────────────────────────┘
 ```
 
@@ -14,6 +17,11 @@
 |---|---|
 | `devices` | MAC inventory: last IP, name, first/last seen, source (`mikrotik` / `legacy`) |
 | `ports` | open-port baseline `(ip, port)` |
+| `arp_watch` | last MAC per watched IP (iot / infra / static leases) |
+| `port_forwards` | enabled dstnat rules per router (baseline for `port_forward`) |
+| `watch` | consecutive probe misses and last success per watched IP |
+| `device_info` | last Dahua identity (serial, type, version) per IP |
+| `radio_macs` | MACs seen in each airOS radio's bridge table |
 | `events` | every raw observation that matched a rule, JSON payload, linked to an incident |
 | `incidents` | `NS-MMDD-NNN`, rule, key (`rule:subject`), severity, status (`open`/`acked`), count |
 
@@ -21,7 +29,7 @@
 `MMDD` across years, so IDs never collide.
 
 **Dedup** — an event whose `rule:subject` matches an *open* incident last seen within the rule's window is merged
-into it (`count += 1`, no new notification). Windows: syslog rules 1 h, `new_port` 6 h, `new_device` 24 h.
+into it (`count += 1`, no new notification). Windows: syslog rules 1 h, `new_port` 6 h, `new_device` 24 h (the syslog DHCP rule and the collector share one key), other collector rules 24 h.
 Acked incidents never absorb new events.
 
 **Baselines** — the first pass of a collector against an empty table records what it sees without alerting.
@@ -29,7 +37,9 @@ Acked incidents never absorb new events.
 
 ## Processes
 
-- `netsec collect` — one pass of MikroTik + port collectors, run by a timer (hourly).
+- `netsec collect` — one pass of MikroTik (leases, ARP, NAT) + ports + Dahua + airOS collectors, run by a timer
+  (hourly). Each collector is isolated: a failure is logged and the next one runs.
+- `netsec probe` — TCP reachability of `watch` devices, every 5 minutes (`netsec-probe.timer`).
 - `netsec syslog` — long-running syslog watcher.
 
 Both write to the same SQLite file (WAL mode, `BEGIN IMMEDIATE` per event).
@@ -45,8 +55,10 @@ To run next to an existing monitor without disturbing it:
 
 ## Roadmap
 
-1. Skeleton, core, legacy collectors, shadow mode *(this release)*.
-2. Wi-Fi AP clients, DHCP log, camera/NVR safe probes, PtP radio checks, zones, ARP/gateway spoofing, rogue DHCP,
+1. Skeleton, core, legacy collectors, shadow mode *(done)*.
+2. *(in progress)* Done: zones, syslog rules (router logins, rogue DHCP, public-to-home, DHCP leases), ARP change,
+   UPnP/port forwards, device-gone probe, Dahua identity, PtP radio checks. Planned: Wi-Fi AP clients (Archer),
+   gateway spoofing, brute force. Original scope: Wi-Fi AP clients, DHCP log, camera/NVR safe probes, PtP radio checks, zones, ARP/gateway spoofing, rogue DHCP,
    device-gone, brute force, UPnP port forwards.
 3. AI layer (OpenRouter, hard budget, triage, investigations), Telegram bot.
 4. Weekly review, MQTT/Home Assistant sensors, MCP server.

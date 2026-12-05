@@ -13,6 +13,14 @@ LEASES = (
 )
 ARP = ':foreach x in=[/ip arp find] do={:put ([/ip arp get $x mac-address] . "|" . [/ip arp get $x address])}'
 
+# dynamic|disabled|protocol|dst-port|to-addresses|to-ports (read-only)
+NAT = (
+    ":foreach n in=[/ip firewall nat find where chain=dstnat] do={:put ([/ip firewall nat get $n dynamic]"
+    ' . "|" . [/ip firewall nat get $n disabled] . "|" . [/ip firewall nat get $n protocol]'
+    ' . "|" . [/ip firewall nat get $n dst-port] . "|" . [/ip firewall nat get $n to-addresses]'
+    ' . "|" . [/ip firewall nat get $n to-ports])}'
+)
+
 MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 
@@ -39,11 +47,22 @@ def is_randomized(mac: str) -> bool:
     return mac[1] in "2367ABEF"
 
 
-def parse(lease_out: str, arp_out: str, home_net: str) -> tuple[dict, set[str]]:
-    """Returns ({mac: (ip, name)} for home_net, {static lease IPs in home_net})."""
+def parse_nat(out: str) -> set[str]:
+    """Enabled dstnat rules as 'proto|dst-port|to-addr|to-port' (+ '|upnp' when dynamic)."""
+    rules = set()
+    for ln in out.splitlines():
+        f = (ln.strip().split("|") + [""] * 6)[:6]
+        if ln.strip() and f[1] == "false":
+            rules.add("|".join(f[2:6]) + ("|upnp" if f[0] == "true" else ""))
+    return rules
+
+
+def parse(lease_out: str, arp_out: str, home_net: str) -> tuple[dict, set[str], list[tuple[str, str]]]:
+    """Returns ({mac: (ip, name)} for home_net, {static lease IPs in home_net}, [(ip, mac)] ARP pairs)."""
     net = ipaddress.ip_network(home_net)
     devices: dict[str, tuple[str, str]] = {}
     static: set[str] = set()
+    arp: list[tuple[str, str]] = []
 
     def in_net(ip: str) -> bool:
         try:
@@ -52,7 +71,12 @@ def parse(lease_out: str, arp_out: str, home_net: str) -> tuple[dict, set[str]]:
             return False
 
     rows = [(ln.split("|") + ["", "", ""])[:4] for ln in lease_out.splitlines() if ln.strip()]
-    rows += [(*(ln.split("|") + [""])[:2], "", "") for ln in arp_out.splitlines() if ln.strip()]
+    arp_rows = [(*(ln.split("|") + [""])[:2], "", "") for ln in arp_out.splitlines() if ln.strip()]
+    for mac, ip, _, _ in arp_rows:
+        mac, ip = mac.strip().upper(), ip.strip()
+        if MAC_RE.match(mac) and in_net(ip):
+            arp.append((ip, mac))
+    rows += arp_rows
     for mac, ip, dynamic, name in rows:
         mac, ip, name = mac.strip().upper(), ip.strip(), name.strip()
         if not in_net(ip):
@@ -64,18 +88,21 @@ def parse(lease_out: str, arp_out: str, home_net: str) -> tuple[dict, set[str]]:
         cur = devices.get(mac)
         if cur is None or (cur[1] in ("", cur[0]) and name):  # prefer a real name over a bare IP
             devices[mac] = (ip, name or ip)
-    return devices, static
+    return devices, static, arp
 
 
-def collect(cfg: dict) -> tuple[dict, set[str], int]:
-    """Returns (devices, static_ips, routers_answered)."""
+def collect(cfg: dict) -> tuple[dict, set[str], list[tuple[str, str]], dict[str, set[str]], int]:
+    """Returns (devices, static_ips, arp_pairs, {router: nat_rules}, routers_answered)."""
     mt = cfg["mikrotik"]
-    leases, arps, ok = [], [], 0
+    leases, arps, nat, ok = [], [], {}, 0
     for router in mt["routers"]:
         lo = ssh(router, mt["user"], mt["key"], LEASES)
         ao = ssh(router, mt["user"], mt["key"], ARP)
+        no = ssh(router, mt["user"], mt["key"], NAT)
         ok += bool(lo or ao)
         leases.append(lo)
         arps.append(ao)
-    devices, static = parse("\n".join(leases), "\n".join(arps), cfg["home_net"])
-    return devices, static, ok
+        if lo or ao:  # router answered; empty NAT output then means "no dstnat rules"
+            nat[router] = parse_nat(no)
+    devices, static, arp = parse("\n".join(leases), "\n".join(arps), cfg["home_net"])
+    return devices, static, arp, nat, ok

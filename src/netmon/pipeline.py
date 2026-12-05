@@ -1,5 +1,7 @@
 """Collectors -> events -> incidents -> notifications."""
 
+import ipaddress
+import json
 import logging
 import os
 import re
@@ -7,8 +9,8 @@ import time
 
 import httpx
 
-from . import db
-from .collectors import mikrotik, ports, syslog
+from . import config, db
+from .collectors import airos, dahua, mikrotik, ports, probe, syslog
 
 log = logging.getLogger("netmon")
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
@@ -16,14 +18,15 @@ _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 
 def notify(con, cfg: dict, inc_id: str) -> None:
     inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    text = f"{inc['id']} [{inc['severity']}] {inc['title']}"
     n = cfg["notify"]
+    text = f"{n.get('prefix', '')}{inc['id']} [{inc['severity']}] {inc['title']}"
     if n["mode"] == "telegram":
         token = os.environ.get("NETMON_TELEGRAM_TOKEN")
+        chat = os.environ.get("NETMON_TELEGRAM_CHAT_ID") or n["telegram_chat_id"]
         try:
             httpx.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": n["telegram_chat_id"], "text": text},
+                json={"chat_id": chat, "text": text},
                 timeout=15,
             ).raise_for_status()
         except httpx.HTTPError as e:
@@ -40,34 +43,100 @@ def _raise(con, cfg, **kw) -> str:
     return inc_id
 
 
+def _upsert_device(con, cfg: dict, mac: str, ip: str, name: str, now: float, baseline: bool) -> str | None:
+    known = con.execute("SELECT 1 FROM devices WHERE mac = ?", (mac,)).fetchone()
+    con.execute(
+        "INSERT INTO devices (mac, ip, name, first_seen, last_seen, source) VALUES (?, ?, ?, ?, ?, 'mikrotik')"
+        " ON CONFLICT (mac) DO UPDATE SET ip = excluded.ip, last_seen = excluded.last_seen,"
+        " name = CASE WHEN excluded.name != excluded.ip THEN excluded.name ELSE devices.name END",
+        (mac, ip, name, int(now), int(now)),
+    )
+    if known or baseline:
+        return None
+    return _raise(
+        con,
+        cfg,
+        source="mikrotik",
+        kind="new_device",
+        subject=mac,
+        data={"ip": ip, "name": name},
+        severity="medium",
+        title=f"Новий пристрій у мережі: {name} ({ip}) · MAC {mac}",
+        window=86400,
+        now=now,
+    )
+
+
 def update_devices(con, cfg: dict, devices: dict, now: float) -> list[str]:
     baseline = con.execute("SELECT COUNT(*) FROM devices").fetchone()[0] == 0
+    raised = [
+        i
+        for mac, (ip, name) in sorted(devices.items())
+        if (i := _upsert_device(con, cfg, mac, ip, name, now, baseline))
+    ]
+    if baseline:
+        log.info("device baseline established (%d)", len(devices))
+    return raised
+
+
+def update_arp(con, cfg: dict, arp: list[tuple[str, str]], static: set[str], now: float) -> list[str]:
+    watched = set(cfg["zones"]["iot"]) | set(cfg["zones"]["infra"]) | static
     raised = []
-    for mac, (ip, name) in sorted(devices.items()):
-        known = con.execute("SELECT 1 FROM devices WHERE mac = ?", (mac,)).fetchone()
-        con.execute(
-            "INSERT INTO devices (mac, ip, name, first_seen, last_seen, source) VALUES (?, ?, ?, ?, ?, 'mikrotik')"
-            " ON CONFLICT (mac) DO UPDATE SET ip = excluded.ip, last_seen = excluded.last_seen,"
-            " name = CASE WHEN excluded.name != excluded.ip THEN excluded.name ELSE devices.name END",
-            (mac, ip, name, int(now), int(now)),
-        )
-        if not known and not baseline:
+    for ip, mac in arp:
+        if ip not in watched:
+            continue
+        row = con.execute("SELECT mac FROM arp_watch WHERE ip = ?", (ip,)).fetchone()
+        if row and row["mac"] != mac:
             raised.append(
                 _raise(
                     con,
                     cfg,
                     source="mikrotik",
-                    kind="new_device",
-                    subject=mac,
-                    data={"ip": ip, "name": name},
-                    severity="medium",
-                    title=f"Новий пристрій у мережі: {name} ({ip}) · MAC {mac}",
+                    kind="arp_change",
+                    subject=ip,
+                    data={"old": row["mac"], "new": mac},
+                    severity="high",
+                    title=f"Змінився MAC для {db.name_of(con, ip, cfg['names'])}: {row['mac']} → {mac}",
                     window=86400,
                     now=now,
                 )
             )
-    if baseline:
-        log.info("device baseline established (%d)", len(devices))
+        con.execute(
+            "INSERT INTO arp_watch (ip, mac, last_seen) VALUES (?, ?, ?)"
+            " ON CONFLICT (ip) DO UPDATE SET mac = excluded.mac, last_seen = excluded.last_seen",
+            (ip, mac, int(now)),
+        )
+    return raised
+
+
+def update_forwards(con, cfg: dict, nat: dict[str, set[str]], now: float) -> list[str]:
+    raised = []
+    for router, rules in nat.items():
+        known = {r["rule"] for r in con.execute("SELECT rule FROM port_forwards WHERE router = ?", (router,))}
+        if not known:  # baseline marker, so a router with no forwards yet is still baselined
+            rules = rules | {""}
+        for rule in sorted(rules):
+            if known and rule and rule not in known:
+                upnp = rule.endswith("|upnp")
+                raised.append(
+                    _raise(
+                        con,
+                        cfg,
+                        source="mikrotik",
+                        kind="port_forward",
+                        subject=f"{router}:{rule}",
+                        data={"router": router, "rule": rule},
+                        severity="high" if upnp else "medium",
+                        title=f"Нове перенаправлення порту на роутері {router}: {rule}",
+                        window=86400,
+                        now=now,
+                    )
+                )
+            con.execute(
+                "INSERT INTO port_forwards (router, rule, first_seen, last_seen) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (router, rule) DO UPDATE SET last_seen = excluded.last_seen",
+                (router, rule, int(now), int(now)),
+            )
     return raised
 
 
@@ -94,7 +163,7 @@ def update_ports(con, cfg: dict, found: set[tuple[str, int]], now: float) -> lis
                 kind="new_port",
                 subject=ip,
                 data={"ports": new},
-                severity="medium",
+                severity="high" if config.zone_of(cfg, ip) == "iot" else "medium",
                 title=f"Новий порт на {db.name_of(con, ip, cfg['names'])}: {' '.join(map(str, new))}",
                 window=6 * 3600,
                 now=now,
@@ -103,42 +172,206 @@ def update_ports(con, cfg: dict, found: set[tuple[str, int]], now: float) -> lis
     return raised
 
 
+def update_watch(con, cfg: dict, up: dict[str, bool], now: float) -> list[str]:
+    raised, limit = [], cfg["watch_misses"]
+    for ip, ok in up.items():
+        row = con.execute("SELECT misses FROM watch WHERE ip = ?", (ip,)).fetchone()
+        misses = row["misses"] if row else 0
+        kw = dict(source="probe", subject=ip, data={}, window=3600, now=now)
+        if not ok:
+            misses += 1
+            if misses == limit:
+                title = f"Пристрій недоступний: {db.name_of(con, ip, cfg['names'])}"
+                raised.append(_raise(con, cfg, kind="device_gone", severity="high", title=title, **kw))
+        else:
+            if misses >= limit:
+                title = f"Пристрій знову доступний: {db.name_of(con, ip, cfg['names'])}"
+                raised.append(_raise(con, cfg, kind="device_back", severity="low", title=title, **kw))
+            misses = 0
+        con.execute(
+            "INSERT INTO watch (ip, misses, last_ok) VALUES (?, ?, ?) ON CONFLICT (ip) DO UPDATE SET"
+            " misses = excluded.misses, last_ok = COALESCE(excluded.last_ok, watch.last_ok)",
+            (ip, misses, int(now) if ok else None),
+        )
+    return raised
+
+
+def probe_once(con, cfg: dict, now: float | None = None) -> list[str]:
+    return update_watch(con, cfg, probe.check(cfg), time.time() if now is None else now)
+
+
+def update_device_info(con, cfg: dict, infos: dict[str, dict], now: float) -> list[str]:
+    raised = []
+    for ip, info in infos.items():
+        row = con.execute("SELECT info FROM device_info WHERE ip = ?", (ip,)).fetchone()
+        old = json.loads(row["info"]) if row else info  # first sighting: silent
+        for kind, keys, sev, what in (
+            ("device_swapped", ("serialNumber", "deviceType"), "high", "Замінено пристрій"),
+            ("firmware_changed", ("version",), "medium", "Змінилась прошивка"),
+        ):
+            if any(old.get(k) != info.get(k) for k in keys):
+                raised.append(
+                    _raise(
+                        con,
+                        cfg,
+                        source="dahua",
+                        kind=kind,
+                        subject=ip,
+                        data={"old": {k: old.get(k) for k in keys}, "new": {k: info.get(k) for k in keys}},
+                        severity=sev,
+                        title=f"{what}: {db.name_of(con, ip, cfg['names'])}",
+                        window=86400,
+                        now=now,
+                    )
+                )
+        con.execute(
+            "INSERT INTO device_info (ip, info, last_seen) VALUES (?, ?, ?)"
+            " ON CONFLICT (ip) DO UPDATE SET info = excluded.info, last_seen = excluded.last_seen",
+            (ip, json.dumps(info), int(now)),
+        )
+    return raised
+
+
+def update_radio_macs(con, cfg: dict, seen: dict[str, list[tuple[str, str]]], now: float) -> list[str]:
+    raised = []
+    for r in cfg["airos"]["radios"]:
+        ip, name, nport, limit = r["ip"], r.get("name") or r["ip"], r.get("neighbor_port"), r.get("max_macs", 1)
+        if ip not in seen:
+            continue
+        known = {x["mac"] for x in con.execute("SELECT mac FROM radio_macs WHERE radio = ?", (ip,))}
+        on_port = sorted({m for m, p in seen[ip] if nport is not None and p == str(nport)})
+        for m in on_port:
+            if known and m not in known:
+                raised.append(
+                    _raise(
+                        con,
+                        cfg,
+                        source="airos",
+                        kind="neighbor_new_mac",
+                        subject=f"{ip}:{m}",
+                        data={"mac": m},
+                        severity="medium",
+                        title=f"Новий MAC за радіомостом {name}: {m}",
+                        window=86400,
+                        now=now,
+                    )
+                )
+        if len(on_port) > limit:
+            raised.append(
+                _raise(
+                    con,
+                    cfg,
+                    source="airos",
+                    kind="neighbor_extra_mac",
+                    subject=ip,
+                    data={"macs": on_port},
+                    severity="high",
+                    title=f"Більше {limit} MAC за радіомостом {name}: {len(on_port)}",
+                    window=86400,
+                    now=now,
+                )
+            )
+        con.executemany(
+            "INSERT INTO radio_macs (radio, mac, port, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (radio, mac) DO UPDATE SET port = excluded.port, last_seen = excluded.last_seen",
+            [(ip, m, p, int(now), int(now)) for m, p in seen[ip]],
+        )
+    return raised
+
+
 def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     raised, static = [], set()
-    if cfg["mikrotik"]["routers"]:
-        devices, static, ok = mikrotik.collect(cfg)
+
+    def run(name, fn):
+        try:
+            fn()
+        except Exception:
+            log.exception("%s collector failed", name)
+
+    def do_mikrotik():
+        devices, st, arp, nat, ok = mikrotik.collect(cfg)
+        static.update(st)
         if ok and devices:
-            raised += update_devices(con, cfg, devices, now)
+            raised.extend(update_devices(con, cfg, devices, now))
         else:
             log.warning("no MAC data (routers unreachable?), skipped")
-    found = ports.scan(cfg, static)
-    if found is None:
-        log.warning("no port scan data, skipped")
-    else:
-        raised += update_ports(con, cfg, found, now)
+        raised.extend(update_arp(con, cfg, arp, static, now))
+        raised.extend(update_forwards(con, cfg, nat, now))
+
+    def do_ports():
+        found = ports.scan(cfg, static)
+        if found is None:
+            log.warning("no port scan data, skipped")
+        else:
+            raised.extend(update_ports(con, cfg, found, now))
+
+    if cfg["mikrotik"]["routers"]:
+        run("mikrotik", do_mikrotik)
+    run("ports", do_ports)
+    run("dahua", lambda: raised.extend(update_device_info(con, cfg, dahua.collect(cfg), now)))
+    run("airos", lambda: raised.extend(update_radio_macs(con, cfg, airos.collect(cfg), now)))
     log.info("collect done: %d incident(s) touched", len(raised))
     return raised
 
 
 def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) -> str | None:
-    hit = syslog.match(msg, cfg["syslog"]["ignore"])
+    sc, names = cfg["syslog"], cfg["names"]
+    if syslog.ignored(msg, sc["ignore"]):
+        return None
+    router = db.name_of(con, src, names)
+    kw = dict(source="syslog", window=3600, now=now)
+    if m := syslog.LOGIN.search(msg):
+        user, frm, via = m.groups()
+        if user in sc["service_users"]:
+            return None
+        title = f"Вхід у роутер {router}: {user} з {db.name_of(con, frm, names)} через {via}"
+        return _raise(
+            con,
+            cfg,
+            kind="router_login",
+            subject=f"{user}@{frm}",
+            data={"line": msg},
+            severity="medium",
+            title=title,
+            **kw,
+        )
+    if m := syslog.ROGUE_DHCP.search(msg):
+        mac = m.group(1).rstrip(",").upper()
+        title = f"Сторонній DHCP-сервер (роутер {router}): MAC {mac}, IP {m.group(2)}"
+        return _raise(
+            con, cfg, kind="rogue_dhcp", subject=mac, data={"line": msg}, severity="critical", title=title, **kw
+        )
+    if "NM-PUB2HOME" in msg and (m := syslog.PUB2HOME.search(msg)):
+        sip, _, dst, dport = m.groups()
+        mac, proto = syslog.SRC_MAC.search(msg), syslog.PROTO.search(msg)
+        data = {"src_mac": mac and mac.group(1), "proto": proto and proto.group(1), "dst": dst, "dport": dport}
+        title = f"Публічна мережа → домашня: {sip} → {db.name_of(con, dst, names)}:{dport}"
+        return _raise(con, cfg, kind="public_to_home", subject=sip, data=data, severity="high", title=title, **kw)
+    if (m := syslog.ASSIGNED.search(msg)) and m.group(1) in sc["home_dhcp_servers"]:
+        ip, mac = m.group(2), m.group(3).upper()
+        try:
+            in_home = ipaddress.ip_address(ip) in ipaddress.ip_network(cfg["home_net"])
+        except ValueError:
+            in_home = False
+        if in_home and syslog.MAC_OK.match(mac) and not mikrotik.is_randomized(mac):
+            empty = con.execute("SELECT COUNT(*) FROM devices").fetchone()[0] == 0
+            return _upsert_device(con, cfg, mac, ip, ip, now or time.time(), empty)
+        return None
+    hit = syslog.match(msg)
     if not hit:
         return None
     rule, sev, title = hit
-    names = cfg["names"]
     detail = _IP.sub(lambda m: db.name_of(con, m.group(0), names), msg[-250:])
     return _raise(
         con,
         cfg,
-        source="syslog",
         kind=rule,
         subject=src,
         data={"line": msg},
         severity=sev,
-        title=f"{title}: роутер {db.name_of(con, src, names)} · {detail}",
-        window=3600,
-        now=now,
+        title=f"{title}: роутер {router} · {detail}",
+        **kw,
     )
 
 

@@ -50,6 +50,10 @@ def cmd_collect(con, a, cfg):
     print(json.dumps(pipeline.collect_once(con, cfg)))
 
 
+def cmd_probe(con, a, cfg):
+    print(json.dumps(pipeline.probe_once(con, cfg)))
+
+
 def cmd_syslog(con, a, cfg):
     pipeline.run_syslog(con, cfg)
 
@@ -91,6 +95,7 @@ def main(argv=None):
         s.set_defaults(fn=fn)
     sub.add_parser("devices").set_defaults(fn=cmd_devices)
     sub.add_parser("collect", help="one collector pass (timer)").set_defaults(fn=cmd_collect)
+    sub.add_parser("probe", help="reachability probe of watched devices (timer)").set_defaults(fn=cmd_probe)
     sub.add_parser("syslog", help="syslog watcher daemon").set_defaults(fn=cmd_syslog)
     s = sub.add_parser("import-legacy", help="import legacy netmon baselines")
     s.add_argument("dir")

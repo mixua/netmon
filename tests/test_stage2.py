@@ -1,0 +1,180 @@
+import httpx
+import pytest
+from test_netmon import FX, T0
+
+from netmon import config, db, pipeline
+from netmon.collectors import airos, dahua, mikrotik, probe
+
+CFG = {
+    **config.DEFAULTS,
+    "home_net": "192.0.2.0/24",
+    "names": {"192.0.2.1": "gw"},
+    "zones": {"iot": ["192.0.2.20"], "infra": ["192.0.2.2"]},
+    "watch": {"192.0.2.30": 80},
+    "airos": {"radios": [{"ip": "192.0.2.40", "name": "ptp", "neighbor_port": "ath0", "max_macs": 1}]},
+    "dahua": {"hosts": ["192.0.2.60", "192.0.2.61"], "auth": "digest"},
+}
+MAC = "00:00:5E:00:53:0A"
+
+
+@pytest.fixture
+def con():
+    return db.connect(":memory:")
+
+
+def sys(con, msg, i=0):
+    return pipeline.handle_syslog(con, CFG, "192.0.2.1", msg, now=T0 + i)
+
+
+def test_syslog_new_rules(con):
+    assert sys(con, "system,debug user admin logged in from 192.0.2.9 via winbox") is None
+    assert sys(con, "system,info,account user api_read logged in from 192.0.2.9 via api") is None
+    assert sys(con, "system,info,account user admin logged in from 192.0.2.9 via winbox")
+    rogue = "dhcp,critical,error dhcp alert on bridge: discovered unknown dhcp server, "
+    assert sys(con, rogue + "mac 00:00:5e:00:53:66, ip 192.0.2.66")
+    fw = "firewall,info NM-PUB2HOME forward: in:a out:b, src-mac 00:00:5E:00:53:77, proto TCP (SYN), "
+    fw += "198.51.100.20:51000->192.0.2.13:554, len 60"
+    assert sys(con, fw)
+    rows = {r["rule"]: r for r in con.execute("SELECT * FROM incidents")}
+    assert rows["router_login"]["key"] == "router_login:admin@192.0.2.9"
+    assert rows["rogue_dhcp"]["key"] == "rogue_dhcp:00:00:5E:00:53:66" and rows["rogue_dhcp"]["severity"] == "critical"
+    assert rows["public_to_home"]["key"] == "public_to_home:198.51.100.20"
+    assert rows["public_to_home"]["title"].endswith("192.0.2.13:554")
+
+
+def test_dhcp_assigned_dedups_with_collector(con):
+    line = "dhcp,info defconf assigned 192.0.2.50 to 00:00:5E:00:53:05"
+    assert sys(con, line) is None  # empty devices table = baseline
+    assert sys(con, "dhcp,info defconf assigned 192.0.2.50 to 02:00:5E:00:53:05") is None  # randomized
+    assert sys(con, "dhcp,info guest assigned 192.0.2.51 to 00:00:5E:00:53:06") is None  # other server
+    assert sys(con, "dhcp,info defconf assigned 198.51.100.5 to 00:00:5E:00:53:07") is None  # outside home_net
+    new = sys(con, "dhcp,info defconf assigned 192.0.2.52 to 00:00:5E:00:53:08", 1)
+    assert new and sys(con, line) is None  # known now
+    dev = {"00:00:5E:00:53:08": ("192.0.2.52", "cam")}
+    assert pipeline.update_devices(con, CFG, dev, T0 + 2) == []
+    assert con.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 1
+
+
+def test_new_port_iot_is_high(con):
+    pipeline.update_ports(con, CFG, {("192.0.2.20", 22), ("192.0.2.10", 22)}, T0)
+    pipeline.update_ports(
+        con, CFG, {("192.0.2.20", 22), ("192.0.2.20", 80), ("192.0.2.10", 22), ("192.0.2.10", 80)}, T0
+    )
+    sev = {r["key"]: r["severity"] for r in con.execute("SELECT * FROM incidents")}
+    assert sev == {"new_port:192.0.2.20": "high", "new_port:192.0.2.10": "medium"}
+
+
+def test_arp_change(con):
+    static = {"192.0.2.10"}
+    arp = [("192.0.2.20", MAC), ("192.0.2.10", "00:00:5E:00:53:0B"), ("192.0.2.99", MAC)]
+    assert pipeline.update_arp(con, CFG, arp, static, T0) == []
+    assert pipeline.update_arp(con, CFG, arp, static, T0 + 1) == []
+    arp[0] = ("192.0.2.20", "00:00:5E:00:53:0C")
+    assert len(pipeline.update_arp(con, CFG, arp, static, T0 + 2)) == 1
+    inc = con.execute("SELECT * FROM incidents").fetchone()
+    assert inc["severity"] == "high" and MAC in inc["title"]
+    assert pipeline.update_arp(con, CFG, arp, static, T0 + 3) == []  # row updated
+
+
+def test_port_forward(con):
+    nat = mikrotik.parse_nat((FX / "mikrotik_nat.out").read_text())
+    assert nat == {"tcp|8080|192.0.2.13|80", "udp|51000|192.0.2.15|51000|upnp"}
+    assert pipeline.update_forwards(con, CFG, {"192.0.2.1": {"tcp|8080|192.0.2.13|80"}}, T0) == []  # baseline
+    assert pipeline.update_forwards(con, CFG, {"192.0.2.1": nat}, T0 + 1)
+    sev = {
+        r["subject"]: r["severity"]
+        for r in con.execute("SELECT subject, severity FROM events JOIN incidents ON incident_id = incidents.id")
+    }
+    assert sev == {"192.0.2.1:udp|51000|192.0.2.15|51000|upnp": "high"}
+    assert pipeline.update_forwards(con, CFG, {"192.0.2.1": nat | {"tcp|22|192.0.2.14|22"}}, T0 + 2)
+    assert con.execute("SELECT severity FROM incidents WHERE key LIKE '%tcp|22%'").fetchone()[0] == "medium"
+
+
+def test_probe_gone_back(con, monkeypatch):
+    up = {"v": False}
+
+    def fake(addr, timeout):
+        if not up["v"]:
+            raise OSError
+        return type("S", (), {"close": lambda self: None})()
+
+    monkeypatch.setattr(probe.socket, "create_connection", fake)
+    assert pipeline.probe_once(con, CFG, T0) == []  # 1 miss
+    gone = pipeline.probe_once(con, CFG, T0 + 1)
+    assert len(gone) == 1
+    assert pipeline.probe_once(con, CFG, T0 + 2) == []  # not repeated
+    up["v"] = True
+    back = pipeline.probe_once(con, CFG, T0 + 3)
+    assert len(back) == 1 and pipeline.probe_once(con, CFG, T0 + 4) == []
+    assert [r["rule"] for r in con.execute("SELECT rule FROM incidents ORDER BY created, id")] == [
+        "device_gone",
+        "device_back",
+    ]
+
+
+def dahua_transport(serial="SN1", dtype="IPC", ver="2.8", status=200, seen=None):
+    def handler(req):
+        if seen is not None:
+            seen.append(str(req.url))
+        if status != 200:
+            return httpx.Response(status)
+        body = (
+            f"serialNumber={serial}\ndeviceType={dtype}\n"
+            if "getSystemInfo" in req.url.query.decode()
+            else f"version={ver}\n"
+        )
+        return httpx.Response(200, text=body)
+
+    return httpx.MockTransport(handler)
+
+
+def test_dahua(con, monkeypatch):
+    monkeypatch.setenv("NETMON_DAHUA_USER", "u")
+    monkeypatch.setenv("NETMON_DAHUA_PASSWORD", "p")
+    seen = []
+    info = dahua.collect(CFG, dahua_transport(seen=seen))
+    assert info["192.0.2.60"] == {"serialNumber": "SN1", "deviceType": "IPC", "version": "2.8"}
+    assert len(seen) == 4 and all("magicBox.cgi" in u for u in seen)
+    assert pipeline.update_device_info(con, CFG, info, T0) == []
+    new = dahua.collect(CFG, dahua_transport(serial="SN2", ver="2.9"))
+    assert len(pipeline.update_device_info(con, CFG, new, T0 + 1)) == 4  # swapped + firmware, two hosts
+    assert {r["rule"] for r in con.execute("SELECT rule FROM incidents")} == {"device_swapped", "firmware_changed"}
+    seen.clear()
+    assert dahua.collect(CFG, dahua_transport(status=401, seen=seen)) == {}
+    assert len(seen) == 1  # stopped after the first 401
+
+
+def test_airos_parse():
+    j = airos.parse_brmacs((FX / "airos_brmacs.json").read_text())
+    assert j == airos.parse_brmacs((FX / "airos_brmacs.html").read_text())
+    assert j == [("00:00:5E:00:53:21", "ath0"), ("00:00:5E:00:53:22", "eth0")]
+
+
+def test_airos_session_and_extra_mac(con, monkeypatch):
+    monkeypatch.setenv("NETMON_AIROS_USER", "u")
+    monkeypatch.setenv("NETMON_AIROS_PASSWORD", "p")
+    paths = []
+
+    def handler(req):
+        paths.append(req.url.path)
+        if req.url.path == "/brmacs.cgi":
+            return httpx.Response(200, text=(FX / "airos_brmacs.json").read_text())
+        return httpx.Response(200, text="ok")
+
+    seen = airos.collect(CFG, httpx.MockTransport(handler))
+    assert paths == ["/", "/login.cgi", "/brmacs.cgi", "/logout.cgi"]
+    assert pipeline.update_radio_macs(con, CFG, seen, T0) == []
+    seen["192.0.2.40"] += [("00:00:5E:00:53:23", "ath0")]
+    raised = pipeline.update_radio_macs(con, CFG, seen, T0 + 1)
+    assert {r["rule"] for r in con.execute("SELECT rule FROM incidents")} == {"neighbor_new_mac", "neighbor_extra_mac"}
+    assert len(raised) == 2
+
+
+def test_port_forward_baseline_when_router_has_none():
+    from netmon import config, db, pipeline
+
+    con = db.connect(":memory:")
+    cfg = {**config.DEFAULTS, "home_net": "192.0.2.0/24"}
+    assert pipeline.update_forwards(con, cfg, {"192.0.2.2": set()}, 1.0) == []  # baseline, no rules
+    raised = pipeline.update_forwards(con, cfg, {"192.0.2.2": {"tcp|8080|192.0.2.9|80|upnp"}}, 2.0)
+    assert len(raised) == 1

@@ -1,0 +1,1 @@
+{"brmacs": [{"bridge": "br0", "port": "ath0", "hwaddr": "00:00:5E:00:53:21", "ageing": "1"}, null, {"bridge": "br0", "port": "eth0", "hwaddr": "00:00:5E:00:53:22", "ageing": "3"}]}

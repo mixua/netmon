@@ -20,7 +20,26 @@ syslog:
   listen: 0.0.0.0:5514   # routers send syslog here
   file: null             # shadow mode: tail "<date> <time> <src> <message>" lines from another receiver
   ignore: ["user monitor"]
+  service_users: [monitor, api_read]  # logins by these users are not reported
+  home_dhcp_servers: [defconf]        # DHCP servers whose "assigned" lines feed new_device
+
+zones:                                # unlisted IPs are "home"
+  iot: [192.0.2.20]                   # new_port is high here
+  infra: [192.0.2.2]                  # ARP-watched, like static leases
+
+watch:                                # `netsec probe`: ip -> TCP port
+  192.0.2.30: 80
+watch_misses: 2                       # consecutive failed probes before device_gone
+
+dahua:                                # NETMON_DAHUA_USER / NETMON_DAHUA_PASSWORD
+  hosts: [192.0.2.60]
+  auth: digest                        # digest | basic
+
+airos:                                # NETMON_AIROS_USER / NETMON_AIROS_PASSWORD
+  radios:
+    - {ip: 192.0.2.40, name: ptp-link, neighbor_port: ath0, max_macs: 1}  # neighbor_port may be null
 
 notify:
   mode: log              # log | telegram (token in NETMON_TELEGRAM_TOKEN)
-  telegram_chat_id: null
+  telegram_chat_id: null # or NETMON_TELEGRAM_CHAT_ID
+  prefix: ""             # e.g. "[SHADOW] "

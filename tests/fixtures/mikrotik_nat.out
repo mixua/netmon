@@ -1,0 +1,3 @@
+false|false|tcp|8080|192.0.2.13|80
+false|true|tcp|2222|192.0.2.14|22
+true|false|udp|51000|192.0.2.15|51000

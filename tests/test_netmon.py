@@ -3,14 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from netmon import cli, db, pipeline
+from netmon import cli, config, db, pipeline
 from netmon.collectors import mikrotik, ports, syslog
 
 FX = Path(__file__).parent / "fixtures"
 CFG = {
+    **config.DEFAULTS,
     "home_net": "192.0.2.0/24",
     "names": {"192.0.2.1": "gw"},
-    "syslog": {"ignore": ["user monitor"]},
     "notify": {"mode": "log"},
 }
 T0 = time.mktime((2026, 1, 2, 10, 0, 0, 0, 0, -1))
@@ -22,13 +22,14 @@ def con():
 
 
 def test_mikrotik_parse():
-    dev, static = mikrotik.parse(
+    dev, static, arp = mikrotik.parse(
         (FX / "mikrotik_leases.out").read_text(), (FX / "mikrotik_arp.out").read_text(), "192.0.2.0/24"
     )
     assert set(dev) == {"00:00:5E:00:53:01", "00:00:5E:00:53:02", "00:00:5E:00:53:05", "00:00:5E:00:53:06"}
     assert dev["00:00:5E:00:53:01"] == ("192.0.2.10", "nas")
     assert dev["00:00:5E:00:53:05"] == ("192.0.2.50", "192.0.2.50")  # no name -> ip
     assert static == {"192.0.2.10"}
+    assert arp == [("192.0.2.50", "00:00:5E:00:53:05"), ("192.0.2.60", "00:00:5E:00:53:06")]
 
 
 def test_gnmap():
@@ -71,7 +72,7 @@ def test_ports_new_port_on_known_ip_only(con):
 def test_syslog_rules_and_merge(con):
     lines = [syslog.parse_file_line(ln) for ln in (FX / "router.log").read_text().splitlines()]
     ids = [pipeline.handle_syslog(con, CFG, src, msg, now=T0 + i) for i, (src, msg) in enumerate(lines)]
-    assert ids == ["NS-0102-001", "NS-0102-001", None, "NS-0102-002", None]
+    assert ids == ["NS-0102-001", "NS-0102-001", None, "NS-0102-002", "NS-0102-003"]
     inc = con.execute("SELECT * FROM incidents WHERE id = 'NS-0102-001'").fetchone()
     assert inc["count"] == 2 and "gw (192.0.2.1)" in inc["title"]
 

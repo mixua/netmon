@@ -24,6 +24,17 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 | `new_port` | nmap `-F` (or an existing gnmap file) | a known host opens a port not seen before |
 | `router_login_failure` | router syslog | `login failure` |
 | `port_scan` | router syslog | `PORTSCAN` / `port scan` |
+| `router_login` | router syslog | a non-service user logs in to a router |
+| `rogue_dhcp` | router syslog | RouterOS finds an unknown DHCP server |
+| `public_to_home` | router syslog | firewall rule `NM-PUB2HOME` logs public-to-home traffic |
+| `new_device` (syslog) | router syslog | a home DHCP server hands a lease to an unknown MAC (merges with the collector) |
+| `arp_change` | MikroTik ARP | an IoT/infra/static-lease IP changes MAC |
+| `port_forward` | MikroTik NAT | a new enabled dstnat rule (high when UPnP) |
+| `device_gone` / `device_back` | `netsec probe` | a watched TCP port fails `watch_misses` times / answers again |
+| `device_swapped` / `firmware_changed` | Dahua CGI (read-only) | serial/type or firmware version changes |
+| `neighbor_extra_mac` / `neighbor_new_mac` | airOS bridge MAC table | more MACs than allowed, or a new one, behind a radio bridge |
+
+`new_port` is high severity on `zones.iot` hosts.
 
 The first run of each collector silently records a baseline. Repeats of the same rule+subject within a window
 are merged into one incident (`count` goes up, one notification).
@@ -36,6 +47,7 @@ netsec show NS-1205-003   # incident with its events
 netsec ack NS-1205-003
 netsec devices
 netsec collect            # one collector pass (run from a timer)
+netsec probe              # reachability probe of `watch` (timer, every 5 min)
 netsec syslog             # syslog watcher (UDP, or tail a file in shadow mode)
 netsec import-legacy DIR  # import known_macs.txt / known.txt baselines
 ```

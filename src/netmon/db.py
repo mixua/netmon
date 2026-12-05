@@ -25,6 +25,15 @@ CREATE TABLE IF NOT EXISTS events (
   subject TEXT, data TEXT, incident_id TEXT REFERENCES incidents (id)
 );
 CREATE INDEX IF NOT EXISTS events_incident ON events (incident_id);
+CREATE TABLE IF NOT EXISTS arp_watch (ip TEXT PRIMARY KEY, mac TEXT, last_seen INTEGER);
+CREATE TABLE IF NOT EXISTS port_forwards (
+  router TEXT, rule TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (router, rule)
+);
+CREATE TABLE IF NOT EXISTS watch (ip TEXT PRIMARY KEY, misses INTEGER NOT NULL, last_ok INTEGER);
+CREATE TABLE IF NOT EXISTS device_info (ip TEXT PRIMARY KEY, info TEXT NOT NULL, last_seen INTEGER);
+CREATE TABLE IF NOT EXISTS radio_macs (
+  radio TEXT, mac TEXT, port TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (radio, mac)
+);
 """
 
 SEVERITIES = ("low", "medium", "high", "critical")

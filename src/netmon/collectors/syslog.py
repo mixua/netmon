@@ -14,9 +14,21 @@ RULES = [
 ]
 
 
-def match(msg: str, ignore: list[str]):
-    if any(re.search(p, msg, re.I) for p in ignore):
-        return None
+LOGIN = re.compile(r"user (\S+) logged in from (\S+) via (\S+)")
+ROGUE_DHCP = re.compile(r"discovered unknown dhcp server, mac (\S+), ip (\S+)", re.I)
+PUB2HOME = re.compile(r"(\d+\.\d+\.\d+\.\d+)(?::(\d+))?->(\d+\.\d+\.\d+\.\d+)(?::(\d+))?")
+SRC_MAC = re.compile(r"src-mac (\S+?),")
+PROTO = re.compile(r"proto (\w+)")
+MAC_OK = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+ASSIGNED = re.compile(r"(\S+) assigned (\S+) to (\S+)")
+
+
+def ignored(msg: str, ignore: list[str]) -> bool:
+    # debug topics (first token) and configured patterns
+    return "debug" in msg.split(" ", 1)[0] or any(re.search(p, msg, re.I) for p in ignore)
+
+
+def match(msg: str):
     for pat, rule, sev, title in RULES:
         if pat.search(msg):
             return rule, sev, title
