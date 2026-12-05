@@ -178,3 +178,19 @@ def test_port_forward_baseline_when_router_has_none():
     assert pipeline.update_forwards(con, cfg, {"192.0.2.2": set()}, 1.0) == []  # baseline, no rules
     raised = pipeline.update_forwards(con, cfg, {"192.0.2.2": {"tcp|8080|192.0.2.9|80|upnp"}}, 2.0)
     assert len(raised) == 1
+
+
+def test_nat_read_needs_end_marker(monkeypatch):
+    from netmon import config
+    from netmon.collectors import mikrotik
+
+    cfg = {**config.DEFAULTS, "home_net": "192.0.2.0/24", "mikrotik": {"user": "m", "key": None, "routers": ["r"]}}
+    replies = {"LEASE": "00:00:5E:00:53:01|192.0.2.10|true|nas", "ARP": "", "NAT": "END"}
+
+    def fake(router, user, key, cmd):
+        return replies["NAT" if "nat" in cmd else "LEASE" if "lease" in cmd else "ARP"]
+
+    monkeypatch.setattr(mikrotik, "ssh", fake)
+    assert mikrotik.collect(cfg)[3] == {"r": set()}  # answered, no dstnat rules
+    replies["NAT"] = ""  # failed/truncated read
+    assert mikrotik.collect(cfg)[3] == {}
