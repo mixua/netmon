@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+.pytest_cache/
+.ruff_cache/
+.env
+config.yaml
+*.db
+*.db-*
+*.log
+# legacy data must never land here
+*.txt
+!requirements*.txt
+*.map
+*.raw
+*.gnmap
+!tests/fixtures/*

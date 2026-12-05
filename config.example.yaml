@@ -1,0 +1,26 @@
+# Copy to /etc/netmon/config.yaml. Addresses below are documentation placeholders (RFC 5737).
+db: /var/lib/netmon/netmon.db
+home_net: 192.0.2.0/24
+
+# Display names that win over DHCP names
+names:
+  192.0.2.1: gateway
+
+mikrotik:
+  user: monitor                       # read-only RouterOS user
+  key: /run/secrets/mikrotik_monitor  # SSH private key
+  routers: [192.0.2.1]
+
+ports:
+  gnmap_file: null       # shadow mode: path to an existing scanner's -oG output instead of running nmap
+  exclude: [192.0.2.99] # never scan (fragile devices); static DHCP leases are excluded automatically
+  nmap_args: ["-F", "--open", "-n"]
+
+syslog:
+  listen: 0.0.0.0:5514   # routers send syslog here
+  file: null             # shadow mode: tail "<date> <time> <src> <message>" lines from another receiver
+  ignore: ["user monitor"]
+
+notify:
+  mode: log              # log | telegram (token in NETMON_TELEGRAM_TOKEN)
+  telegram_chat_id: null

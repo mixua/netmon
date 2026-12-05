@@ -1,0 +1,5 @@
+2026-01-02 10:00:00 192.0.2.1 system,error,critical login failure for user admin from 192.0.2.66 via ssh
+2026-01-02 10:00:05 192.0.2.1 system,error,critical login failure for user admin from 192.0.2.66 via ssh
+2026-01-02 10:00:09 192.0.2.1 system,info,account user monitor logged in from 192.0.2.5 via ssh
+2026-01-02 10:01:00 192.0.2.2 firewall,info PORTSCAN input: in:ether1 src-mac 00:00:5E:00:53:09, proto TCP
+2026-01-02 10:02:00 192.0.2.2 system,info,account user admin logged in from 192.0.2.5 via winbox

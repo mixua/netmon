@@ -1,0 +1,20 @@
+# Host networking: the monitor needs to see the LAN as the host does.
+# On hosts with custom bridging, run dockerd with {"iptables": false, "bridge": "none"}.
+services:
+  netmon:
+    build: .
+    image: netmon
+    container_name: netmon
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_RAW, NET_ADMIN]
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - /etc/netmon:/etc/netmon:ro
+      - /var/lib/netmon:/var/lib/netmon
+      - ./secrets/mikrotik_monitor:/run/secrets/mikrotik_monitor:ro
+    command: ["syslog"]
+  # hourly pass: `docker compose run --rm netmon collect` from a host timer

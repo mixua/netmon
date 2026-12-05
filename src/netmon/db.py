@@ -1,0 +1,107 @@
+"""SQLite store: events, incidents (NS-MMDD-NNN), devices, port baseline."""
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS devices (
+  mac TEXT PRIMARY KEY, ip TEXT, name TEXT,
+  first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, source TEXT
+);
+CREATE TABLE IF NOT EXISTS ports (
+  ip TEXT NOT NULL, port INTEGER NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+  PRIMARY KEY (ip, port)
+);
+CREATE TABLE IF NOT EXISTS incidents (
+  id TEXT PRIMARY KEY, rule TEXT NOT NULL, key TEXT NOT NULL, severity TEXT NOT NULL,
+  title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', count INTEGER NOT NULL DEFAULT 1,
+  created INTEGER NOT NULL, last_seen INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS incidents_key ON incidents (key, last_seen);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
+  subject TEXT, data TEXT, incident_id TEXT REFERENCES incidents (id)
+);
+CREATE INDEX IF NOT EXISTS events_incident ON events (incident_id);
+"""
+
+SEVERITIES = ("low", "medium", "high", "critical")
+
+
+def connect(path: str | Path) -> sqlite3.Connection:
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, timeout=30, isolation_level=None)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(SCHEMA)
+    return con
+
+
+def _next_id(con: sqlite3.Connection, now: float) -> str:
+    # NNN keeps counting across years for the same MMDD, so IDs never collide
+    prefix = time.strftime("NS-%m%d-", time.localtime(now))
+    row = con.execute(
+        "SELECT MAX(CAST(substr(id, 9) AS INTEGER)) FROM incidents WHERE id LIKE ?", (prefix + "%",)
+    ).fetchone()
+    return f"{prefix}{(row[0] or 0) + 1:03d}"
+
+
+def record(
+    con: sqlite3.Connection,
+    *,
+    source: str,
+    kind: str,
+    subject: str,
+    data: dict,
+    severity: str,
+    title: str,
+    window: float,
+    now: float | None = None,
+) -> tuple[str, bool]:
+    """Store an event and attach it to an incident; returns (incident_id, is_new).
+
+    An open incident with the same rule+subject seen within `window` seconds absorbs the event (dedup).
+    """
+    assert severity in SEVERITIES, severity
+    now = time.time() if now is None else now
+    key = f"{kind}:{subject}"
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        row = con.execute(
+            "SELECT id FROM incidents WHERE key = ? AND status = 'open' AND last_seen >= ? "
+            "ORDER BY last_seen DESC LIMIT 1",
+            (key, now - window),
+        ).fetchone()
+        if row:
+            inc_id, new = row["id"], False
+            con.execute("UPDATE incidents SET count = count + 1, last_seen = ? WHERE id = ?", (int(now), inc_id))
+        else:
+            inc_id, new = _next_id(con, now), True
+            con.execute(
+                "INSERT INTO incidents (id, rule, key, severity, title, created, last_seen) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (inc_id, kind, key, severity, title, int(now), int(now)),
+            )
+        con.execute(
+            "INSERT INTO events (ts, source, kind, subject, data, incident_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (int(now), source, kind, subject, json.dumps(data, ensure_ascii=False), inc_id),
+        )
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    return inc_id, new
+
+
+def name_of(con: sqlite3.Connection, ip: str, overrides: dict | None = None) -> str:
+    """'name (ip)' if the IP is known, else the bare IP."""
+    name = (overrides or {}).get(ip)
+    if not name:
+        row = con.execute(
+            "SELECT name FROM devices WHERE ip = ? AND name != '' ORDER BY last_seen DESC LIMIT 1", (ip,)
+        ).fetchone()
+        name = row["name"] if row else None
+    return f"{name} ({ip})" if name and name != ip else ip
