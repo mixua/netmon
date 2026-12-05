@@ -23,6 +23,16 @@ RUN_BUDGET = float(os.environ.get("REVIEW_BUDGET_USD", "0.25"))  # hard stop per
 MAX_DIFF = 120_000  # chars, ~30k tokens
 CONTEXT_DOCS = ["docs/project-rules.md", "docs/architecture.md", "docs/threat-model.md"]
 SKIP = (":!uv.lock",)
+# CI, container, deploy, leak rules, code that talks to devices
+SENSITIVE = (
+    ".github/",
+    "Dockerfile",
+    "docker-compose",
+    "deploy/",
+    ".gitleaks",
+    ".pre-commit",
+    "src/netmon/collectors/",
+)
 
 OUTPUT = """Reply with JSON only:
 {"verdict": "pass"|"warn"|"fail", "summary": "<2-3 sentences, Ukrainian>",
@@ -72,7 +82,8 @@ def ask(role: str, model: str, user: str) -> dict:
         "model": model,
         "messages": [{"role": "system", "content": PROMPTS[role]}, {"role": "user", "content": user}],
         "temperature": 0,
-        "max_tokens": 4000,
+        "max_tokens": 12000,  # reasoning models spend part of it thinking
+        "reasoning": {"effort": "low", "exclude": True},
         "provider": {"zdr": True, "data_collection": "deny"},
         "usage": {"include": True},
     }
@@ -90,12 +101,15 @@ def ask(role: str, model: str, user: str) -> dict:
             resp = json.load(r)
     except (OSError, ValueError) as e:  # provider outage must not block CI
         return {"verdict": "warn", "summary": f"Модель недоступна: {type(e).__name__}.", "findings": [], "model": model}
-    spent += float(resp.get("usage", {}).get("cost") or 0)
-    text = resp["choices"][0]["message"]["content"] or ""
+    cost = resp.get("usage", {}).get("cost")
+    spent += float(cost) if cost is not None else RUN_BUDGET / 4  # unknown cost: assume the worst
+    choice = resp["choices"][0]
+    text = choice["message"].get("content") or ""
     m = re.search(r"\{.*\}", text, re.S)
     try:
         out = json.loads(m.group(0) if m else text)
     except json.JSONDecodeError:
+        print(f"[{model}] unparsable reply, finish_reason={choice.get('finish_reason')}: {text[:500]!r}")
         out = {"verdict": "warn", "summary": f"Не вдалося розібрати відповідь моделі {model}.", "findings": []}
     out["model"] = model
     return out
@@ -111,7 +125,7 @@ def render(name: str, r: dict) -> str:
     for f in r.get("findings", []):
         loc = f"`{f.get('file')}:{f.get('line')}`" if f.get("line") else f"`{f.get('file')}`"
         out.append(f"- **{f.get('severity')}** {loc} — {f.get('title')}: {f.get('detail')}")
-    return "\n".join(out) + "\n"
+    return ("\n".join(out) + "\n").replace("@", "@\u200b")  # no @-mentions from model output
 
 
 def main() -> int:
@@ -126,6 +140,7 @@ def main() -> int:
     if not diff.strip():
         Path("review.md").write_text("AI review: no changes.\n")
         return 0
+    changed = git("diff", "--name-only", base, head).split()
     if len(diff) > MAX_DIFF:
         diff = diff[:MAX_DIFF] + f"\n[... diff truncated, {len(diff) - MAX_DIFF} chars omitted ...]"
     log = git("log", "--format=%h %s%n%b", "-20", head if first else f"{base}..{head}")
@@ -149,8 +164,11 @@ def main() -> int:
         failed |= bool(blockers(c))
 
     md = "## 🤖 AI review\n\n" + "\n".join(render(n, r) for n, r in results.items())
+    sensitive = [f for f in changed if f.startswith(SENSITIVE)]
+    if sensitive:  # deterministic hint, independent of what the model says
+        md += f"\nЗмінено чутливі файли (перевірте вручну): {', '.join(f'`{f}`' for f in sensitive)}\n"
     md += f"\nВартість прогону: ${spent:.4f} (ліміт ${RUN_BUDGET:.2f}). Блокує CI: {'так' if failed else 'ні'}.\n"
-    Path("review.md").write_text(md)
+    Path("review.md").write_text(md[:60000])
     print(md)
     return 1 if failed else 0
 
