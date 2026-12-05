@@ -21,6 +21,7 @@ DEFAULTS = {
     "watch_misses": 2,
     "dahua": {"hosts": [], "auth": "digest"},
     "airos": {"radios": []},
+    "archer": {"hosts": []},
     "notify": {"mode": "log", "telegram_chat_id": None, "prefix": ""},
 }
 

@@ -23,7 +23,8 @@ Private specifics (addresses, devices, topology) are deliberately not here and m
 
 ## Engineering conventions
 
-- Python 3.11; dependencies limited to stdlib + `httpx` + `pyyaml` (anything else needs a reason in the PR).
+- Python 3.11; dependencies limited to stdlib + `httpx` + `pyyaml`, plus `cryptography` for encrypted device protocols
+  (anything else needs a reason in the PR).
 - SQLite; Docker with host networking, only `NET_RAW`/`NET_ADMIN`, non-root, must not touch host networking.
 - Minimal code: no speculative abstractions; one runnable test for non-trivial logic; short one-line comments.
 - Commits: owner's identity, short human one-line messages, no AI attribution trailers.

@@ -7,7 +7,7 @@ collectors ──> events (SQLite) ──> rules + dedup ──> incidents NS-MM
 (MikroTik, nmap, syslog)                                                       (log, Telegram)
 ```
 
-- **Deterministic core** — works with no AI, no cloud, stdlib + `httpx` + `pyyaml`.
+- **Deterministic core** — works with no AI, no cloud, stdlib + `httpx` + `pyyaml` (+ `cryptography` for the Archer protocol).
 - **Read-only** — it watches, it never changes router/device config or blocks anything.
 - **Code only** — this repo holds no addresses, MACs, logs or inventories. Real config and data live on the
   monitoring host (`/etc/netmon`, `/var/lib/netmon`).
@@ -32,6 +32,7 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 | `port_forward` | MikroTik NAT | a new enabled dstnat rule (high when UPnP) |
 | `device_gone` / `device_back` | `netsec probe` | a watched TCP port fails `watch_misses` times / answers again |
 | `device_swapped` / `firmware_changed` | Dahua CGI (read-only) | serial/type or firmware version changes |
+| Wi-Fi inventory | TP-Link Archer C80 (read-only) | which AP/band each client uses (`netsec devices`) |
 | `neighbor_extra_mac` / `neighbor_new_mac` | airOS bridge MAC table | more MACs than allowed, or a new one, behind a radio bridge |
 
 `new_port` is high severity on `zones.iot` hosts.

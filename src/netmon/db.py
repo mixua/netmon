@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS port_forwards (
 );
 CREATE TABLE IF NOT EXISTS watch (ip TEXT PRIMARY KEY, misses INTEGER NOT NULL, last_ok INTEGER);
 CREATE TABLE IF NOT EXISTS device_info (ip TEXT PRIMARY KEY, info TEXT NOT NULL, last_seen INTEGER);
+CREATE TABLE IF NOT EXISTS wifi_clients (
+  ap TEXT, mac TEXT, ip TEXT, name TEXT, band TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (ap, mac)
+);
 CREATE TABLE IF NOT EXISTS radio_macs (
   radio TEXT, mac TEXT, port TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (radio, mac)
 );

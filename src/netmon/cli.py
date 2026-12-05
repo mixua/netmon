@@ -39,10 +39,14 @@ def cmd_ack(con, a, cfg):
 
 
 def cmd_devices(con, a, cfg):
+    wifi = {
+        r["mac"]: f"{r['ap']}/{r['band']}"
+        for r in con.execute("SELECT * FROM wifi_clients ORDER BY last_seen")  # latest AP wins
+    }
     for r in con.execute("SELECT * FROM devices ORDER BY last_seen DESC"):
         print(
             f"{r['mac']}  {r['ip'] or '-':<15} {_t(r['first_seen'])}  {_t(r['last_seen'])}  "
-            f"{r['source']:<8} {r['name'] or ''}"
+            f"{r['source']:<8} {wifi.get(r['mac'], '-'):<20} {r['name'] or ''}"
         )
 
 
