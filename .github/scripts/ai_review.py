@@ -102,14 +102,14 @@ def ask(role: str, model: str, user: str) -> dict:
     except (OSError, ValueError) as e:  # provider outage must not block CI
         return {"verdict": "warn", "summary": f"Модель недоступна: {type(e).__name__}.", "findings": [], "model": model}
     cost = resp.get("usage", {}).get("cost")
-    spent += float(cost) if cost is not None else RUN_BUDGET / 4  # unknown cost: assume the worst
+    spent += float(cost) if cost is not None else RUN_BUDGET  # unknown cost: stop spending
     choice = resp["choices"][0]
     text = choice["message"].get("content") or ""
     m = re.search(r"\{.*\}", text, re.S)
     try:
         out = json.loads(m.group(0) if m else text)
     except json.JSONDecodeError:
-        print(f"[{model}] unparsable reply, finish_reason={choice.get('finish_reason')}: {text[:500]!r}")
+        print(f"[{model}] unparsable reply: {len(text)} chars, finish_reason={choice.get('finish_reason')}")
         out = {"verdict": "warn", "summary": f"Не вдалося розібрати відповідь моделі {model}.", "findings": []}
     out["model"] = model
     return out
@@ -163,12 +163,12 @@ def main() -> int:
         results[f"{name}: підтвердження"] = c
         failed |= bool(blockers(c))
 
-    md = "## 🤖 AI review\n\n" + "\n".join(render(n, r) for n, r in results.items())
+    md = ("## 🤖 AI review\n\n" + "\n".join(render(n, r) for n, r in results.items()))[:55000]
     sensitive = [f for f in changed if f.startswith(SENSITIVE)]
     if sensitive:  # deterministic hint, independent of what the model says
         md += f"\nЗмінено чутливі файли (перевірте вручну): {', '.join(f'`{f}`' for f in sensitive)}\n"
     md += f"\nВартість прогону: ${spent:.4f} (ліміт ${RUN_BUDGET:.2f}). Блокує CI: {'так' if failed else 'ні'}.\n"
-    Path("review.md").write_text(md[:60000])
+    Path("review.md").write_text(md)
     print(md)
     return 1 if failed else 0
 
