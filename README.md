@@ -64,6 +64,22 @@ Test fixtures use documentation ranges only: IPs from RFC 5737 (`192.0.2.0/24`, 
 `203.0.113.0/24`) and MACs `xx:00:5E:00:53:xx` (RFC 7042). Anything else that looks like a private address or a
 MAC is rejected by `.gitleaks.toml`.
 
+## AI review in CI
+
+Every push/PR, after gitleaks passes, two OpenRouter reviewers read the diff
+([.github/scripts/ai_review.py](.github/scripts/ai_review.py)):
+
+| reviewer | checks | default model |
+|---|---|---|
+| plan + quality | change vs [docs/project-rules.md](docs/project-rules.md) roadmap and hard rules, bugs, tests, docs, commits | `deepseek/deepseek-v4.1-flash` |
+| security | injection, secrets, data leaks, read-only guarantee, container/CI hardening | `anthropic/claude-haiku-5.5` |
+| confirm | re-checks high/critical findings before the job fails | `anthropic/claude-sonnet-5.5` |
+
+Zero-data-retention providers only, $0.25 hard cap per run, cost printed in the review. The job fails only on
+confirmed high/critical findings; a provider outage or a missing key (fork PRs) only warns. Models and cap:
+`REVIEW_MODEL_PLAN`, `REVIEW_MODEL_SECURITY`, `REVIEW_MODEL_CONFIRM`, `REVIEW_BUDGET_USD`. Setup: a dedicated
+OpenRouter key with a credit limit as the `OPENROUTER_API_KEY` repository secret.
+
 ## License
 
 MIT
