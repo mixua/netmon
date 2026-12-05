@@ -21,7 +21,7 @@
 | `port_forwards` | enabled dstnat rules per router (baseline for `port_forward`) |
 | `watch` | consecutive probe misses and last success per watched IP |
 | `device_info` | last Dahua identity (serial, type, version) per IP |
-| `wifi_clients` | Wi-Fi clients per AP and band (Archer) |
+| `wifi_clients` | Wi-Fi clients per AP and band (Archer); inventory only, no rule uses it yet |
 | `radio_macs` | MACs seen in each airOS radio's bridge table |
 | `events` | every raw observation that matched a rule, JSON payload, linked to an incident |
 | `incidents` | `NS-MMDD-NNN`, rule, key (`rule:subject`), severity, status (`open`/`acked`), count |

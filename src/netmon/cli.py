@@ -106,6 +106,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_import_legacy)
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # request URLs may carry session tokens
     cfg = config.load(a.config)
     a.fn(db.connect(cfg["db"]), a, cfg)
 

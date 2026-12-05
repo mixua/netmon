@@ -47,7 +47,9 @@ def fake_ap(password: str):
             return httpx.Response(200, text="00000")
         if q["code"] in ("7", "11"):
             return httpx.Response(200, text="00000")
-        data = body.split("data=", 1)[1]
+        sign, data = body.split("\r\n")[0].removeprefix("sign="), body.split("data=", 1)[1]
+        s = parse_qs(priv.decrypt(bytes.fromhex(sign), rsa_padding.PKCS1v15()).decode())["s"][0]
+        assert int(s) == 1000 + len(data)
         assert aes(False, base64.b64decode(data)).decode() == archer.CLIENTS
         return httpx.Response(200, text=base64.b64encode(aes(True, CLIENTS.encode())).decode())
 
