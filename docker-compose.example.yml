@@ -2,7 +2,10 @@
 # On hosts with custom bridging, run dockerd with {"iptables": false, "bridge": "none"}.
 services:
   netmon:
-    build: .
+    build:
+      context: .
+      network: host  # needed when dockerd runs with bridge none
+      args: {UID: 10001, GID: 10001}  # set to the owner of the mounted data/keys
     image: netmon
     container_name: netmon
     network_mode: host
@@ -13,6 +16,7 @@ services:
     restart: unless-stopped
     env_file: .env
     volumes:
+      - /etc/localtime:/etc/localtime:ro  # incident IDs use the local date
       - /etc/netmon:/etc/netmon:ro
       - /var/lib/netmon:/var/lib/netmon
       - ./secrets/mikrotik_monitor:/run/secrets/mikrotik_monitor:ro
