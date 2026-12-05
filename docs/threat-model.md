@@ -42,6 +42,8 @@ Generic model for a home network with mixed trust. It describes zones and threat
   are proposals for a human.
 - **Gentle probing.** Some IoT devices crash or reboot on scans or config API calls; such devices are excluded from
   scans and only probed with known-safe requests.
+- **Plaintext management.** Some devices (old radios, cameras) only offer HTTP logins; their read-only
+  credentials can be sniffed on the LAN, so they get dedicated low-privilege accounts and are never reused.
 - **No traffic content.** Only metadata (MACs, IPs, ports, log lines).
 - **Data stays local.** Inventories and logs stay on the monitoring host; anything sent to an AI provider is
   minimised and pseudonymised, and only to zero-retention providers.

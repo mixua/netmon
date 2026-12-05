@@ -16,7 +16,7 @@ def parse_brmacs(text: str) -> list[tuple[str, str]]:
     """[(MAC, port)] from the JSON (new firmware) or HTML table (old firmware) form."""
     try:
         return [(e["hwaddr"].upper(), str(e["port"])) for e in json.loads(text)["brmacs"] if e]
-    except ValueError:
+    except (ValueError, KeyError, TypeError):
         pass
     rows = ([re.sub(r"<[^>]+>", "", c).strip() for c in _TD.findall(tr)] for tr in _TR.findall(text))
     return [

@@ -33,6 +33,8 @@ into it (`count += 1`, no new notification). Windows: syslog rules 1 h, `new_por
 Acked incidents never absorb new events.
 
 **Baselines** — the first pass of a collector against an empty table records what it sees without alerting.
+State rules (`neighbor_extra_mac`, `device_gone`) are the exception: they describe a current condition, so they
+fire from the first pass and repeat once per window while it lasts.
 `netsec import-legacy` seeds baselines from an older monitor's text files.
 
 ## Processes
@@ -42,7 +44,7 @@ Acked incidents never absorb new events.
 - `netsec probe` — TCP reachability of `watch` devices, every 5 minutes (`netsec-probe.timer`).
 - `netsec syslog` — long-running syslog watcher.
 
-Both write to the same SQLite file (WAL mode, `BEGIN IMMEDIATE` per event).
+All three (`collect`, `probe`, `syslog`) write to the same SQLite file (WAL mode, `BEGIN IMMEDIATE` per event).
 
 ## Shadow mode
 

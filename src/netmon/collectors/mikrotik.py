@@ -39,7 +39,7 @@ def ssh(router: str, user: str, key: str | None, command: str) -> str:
     if key:
         args += ["-i", key]
     r = subprocess.run([*args, f"{user}@{router}", command], capture_output=True, text=True, timeout=60)
-    return r.stdout.replace("\r", "")
+    return r.stdout.replace("\r", "") if r.returncode == 0 else ""
 
 
 def is_randomized(mac: str) -> bool:
@@ -98,11 +98,13 @@ def collect(cfg: dict) -> tuple[dict, set[str], list[tuple[str, str]], dict[str,
     for router in mt["routers"]:
         lo = ssh(router, mt["user"], mt["key"], LEASES)
         ao = ssh(router, mt["user"], mt["key"], ARP)
-        no = ssh(router, mt["user"], mt["key"], NAT)
+        no = ssh(router, mt["user"], mt["key"], NAT + ';:put "END"')
+        nat_ok = no.rstrip().endswith("END")
+        no = no.rstrip().removesuffix("END")
         ok += bool(lo or ao)
         leases.append(lo)
         arps.append(ao)
-        if lo or ao:  # router answered; empty NAT output then means "no dstnat rules"
+        if (lo or ao) and nat_ok:  # empty output of a successful command = no dstnat rules
             nat[router] = parse_nat(no)
     devices, static, arp = parse("\n".join(leases), "\n".join(arps), cfg["home_net"])
     return devices, static, arp, nat, ok
