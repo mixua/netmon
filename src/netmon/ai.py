@@ -46,7 +46,11 @@ def chat_tools(cfg: dict, model: str, messages: list, tools: list | None, max_to
         body["tools"] = tools
     try:
         with httpx.Client(transport=transport, timeout=cfg["ai"]["timeout"]) as c:
-            r = c.post(API, json=body, headers={"Authorization": f"Bearer {key}", "X-Title": "netmon"})
+            hdr = {"Authorization": f"Bearer {key}", "X-Title": "netmon"}
+            r = c.post(API, json=body, headers=hdr)
+            if r.status_code == 400 and "reasoning is mandatory" in r.text.lower():  # some models can't turn it off
+                body.update(reasoning={"effort": "low", "exclude": True}, max_tokens=max_tokens + 3000)
+                r = c.post(API, json=body, headers=hdr)
             r.raise_for_status()
             resp = r.json()
         msg = resp["choices"][0]["message"]

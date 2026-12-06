@@ -164,3 +164,26 @@ def test_migration_and_cli(tmp_path, capsys):
     cli.cmd_ai_usage(con, None, CFG)
     out = capsys.readouterr().out
     assert "risk 4/5" in out and "$0.0100" in out and "left" in out
+
+
+def test_reasoning_fallback_when_mandatory(monkeypatch):
+    import json as _json
+
+    import httpx
+
+    from netmon import ai, config
+
+    monkeypatch.setenv("NETMON_OPENROUTER_KEY", "k")
+    bodies = []
+
+    def handler(req):
+        b = _json.loads(req.content)
+        bodies.append(b)
+        if b["reasoning"] == {"enabled": False}:
+            return httpx.Response(400, text='{"error":{"message":"Reasoning is mandatory for this endpoint"}}')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "usage": {"cost": 0.01}})
+
+    cfg = {**config.DEFAULTS}
+    text, cost = ai.chat(cfg, "m", "s", "u", 100, transport=httpx.MockTransport(handler))
+    assert (text, cost) == ("ok", 0.01)
+    assert bodies[1]["reasoning"] == {"effort": "low", "exclude": True} and bodies[1]["max_tokens"] == 3100
