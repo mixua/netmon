@@ -249,3 +249,19 @@ def test_bare_incident_number_shows_it(monkeypatch):
     monkeypatch.setattr(bot, "_say", lambda cfg, text, mid=None: said.append(text))
     bot._command(con, {**config.DEFAULTS}, {"message_id": 1, "text": old[3:]})
     assert said and old in said[0]
+
+
+def test_ack_several(monkeypatch):
+    from netmon import bot, config, db
+
+    con = db.connect(":memory:")
+    ids = [
+        db.record(con, source="t", kind=k, subject="s", data={}, severity="low", title=k, window=1, now=1.0)[0]
+        for k in ("a", "b", "c")
+    ]
+    said = []
+    monkeypatch.setattr(bot, "_say", lambda cfg, text, mid=None: said.append(text))
+    bot._command(con, {**config.DEFAULTS}, {"message_id": 1, "text": "/ack 2,1 99"})
+    status = {r[0]: r[1] for r in con.execute("SELECT id, status FROM incidents")}
+    assert [status[i] for i in ids] == ["acked", "acked", "open"]
+    assert "Не знайдено: 99" in said[0]

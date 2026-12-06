@@ -16,7 +16,7 @@ COMMANDS = {
     "status": "стан: відкриті інциденти за рівнем, остання подія, витрати AI",
     "list": "відкриті інциденти, від найсерйозніших, з оцінкою AI",
     "show": "ID — подробиці інциденту: події, оцінка AI, останнє розслідування",
-    "ack": "ID — закрити інцидент",
+    "ack": "ID — закрити інцидент; кілька: /ack 2,1 або /ack 2 1",
     "investigate": "ID — AI-розслідування (сильна модель, лише читання бази)",
     "challenge": "ID — друга думка іншої моделі щодо розслідування",
     "help": "ця довідка",
@@ -180,7 +180,17 @@ def _command(con, cfg: dict, m: dict) -> None:
         return _say(cfg, _list(con), mid)
     if cmd == "help":
         return _say(cfg, help_text(cfg), mid)
-    inc_id = (find_id(con, words[1]) or words[1].upper()) if len(words) > 1 else None
+    refs = [x for x in re.split(r"[,\s]+", " ".join(words[1:])) if x]
+    if cmd == "ack" and len(refs) > 1:  # several at once: /ack 2,1
+        ids = [(r, find_id(con, r)) for r in refs]
+        for _, i in ids:
+            if i:
+                con.execute("UPDATE incidents SET status = 'acked' WHERE id = ?", (i,))
+        done, bad = [i for _, i in ids if i], [r for r, i in ids if not i]
+        return _say(
+            cfg, f"Закрито: {', '.join(done) or '—'}" + (f"\nНе знайдено: {', '.join(bad)}" if bad else ""), mid
+        )
+    inc_id = (find_id(con, refs[0]) or refs[0].upper()) if refs else None
     if not inc_id and (rep := (m.get("reply_to_message") or {}).get("message_id")):
         row = con.execute("SELECT incident_id FROM tg_messages WHERE message_id = ?", (rep,)).fetchone()
         inc_id = row[0] if row else None
