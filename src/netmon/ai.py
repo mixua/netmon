@@ -38,7 +38,7 @@ def chat_tools(cfg: dict, model: str, messages: list, tools: list | None, max_to
         "messages": messages,
         "temperature": 0,
         "max_tokens": max_tokens,
-        "reasoning": {"effort": "low", "exclude": True},
+        "reasoning": {"enabled": False},  # thinking ate the whole token budget, answers came back empty
         "provider": {"zdr": True, "data_collection": "deny"},
         "usage": {"include": True},
     }

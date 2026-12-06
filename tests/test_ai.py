@@ -58,7 +58,7 @@ def test_chat_request_shape(caplog):
     assert (text, cost) == ("hi", 0.5)
     assert body["model"] == "m/x" and body["temperature"] == 0
     assert body["provider"] == {"zdr": True, "data_collection": "deny"}
-    assert body["usage"] == {"include": True} and body["reasoning"] == {"effort": "low", "exclude": True}
+    assert body["usage"] == {"include": True} and body["reasoning"] == {"enabled": False}
     assert seen[0].headers["authorization"] == "Bearer sk-test"
     assert "sk-test" not in caplog.text
     assert ai.chat(CFG, "m", "s", "u", transport=mock("hi", None))[1] == 0.30  # unknown cost: pessimistic
