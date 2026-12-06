@@ -199,3 +199,16 @@ def test_step_persists_offset(con, sent, monkeypatch):
     )
     bot.step(con, TG)
     assert con.execute("SELECT value FROM ai_state WHERE key = 'tg_offset'").fetchone()[0] == "10"
+
+
+def test_list_orders_open_by_severity():
+    from netmon import bot, db
+
+    con = db.connect(":memory:")
+    kw = dict(source="t", subject="s", data={}, title="t", window=60, now=1.0)
+    low, _ = db.record(con, kind="a", severity="low", **kw)
+    crit, _ = db.record(con, kind="b", severity="critical", **kw)
+    done, _ = db.record(con, kind="c", severity="high", **kw)
+    con.execute("UPDATE incidents SET status = 'acked' WHERE id = ?", (done,))
+    text = bot._list(con)
+    assert text.index(crit) < text.index(low) and done not in text

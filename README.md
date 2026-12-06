@@ -98,7 +98,7 @@ plain alert goes out.
 
 With `notify.mode: telegram`, incident alerts carry buttons: ✅ Мій / 👤 Гість (ack, remembered as the incident's
 `resolution`) and 🔎 Розслідувати. `netsec bot` (`deploy/netsec-bot.service`) long-polls Telegram and answers only
-the owner's chat (`NETMON_TELEGRAM_CHAT_ID`). Commands: `/status`, `/ack ID`, `/investigate ID`, `/challenge ID`,
+the owner's chat (`NETMON_TELEGRAM_CHAT_ID`). Commands: `/status`, `/list`, `/ack ID`, `/investigate ID`, `/challenge ID`,
 `/help`; as a reply to an alert the ID can be omitted (`ack`, `розслідуй`).
 
 An investigation is a model loop over read-only database tools (incident, device, ports, radio MACs, NVR, IoT

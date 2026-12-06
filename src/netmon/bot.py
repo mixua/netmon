@@ -10,7 +10,8 @@ from . import ai, investigate, pipeline
 
 log = logging.getLogger("netmon")
 HELP = (
-    "/status - стан\n/ack ID - закрити\n/investigate ID - розслідувати\n/challenge ID - друга думка\n"
+    "/status - стан\n/list - відкриті інциденти\n/ack ID - закрити\n"
+    "/investigate ID - розслідувати\n/challenge ID - друга думка\n"
     "У відповіді на алерт ID можна не вказувати."
 )
 ALIASES = {"розслідуй": "investigate", "start": "help"}
@@ -66,6 +67,19 @@ def _status(con, cfg: dict) -> str:
     )
 
 
+def _list(con) -> str:
+    rows = con.execute(
+        "SELECT id, severity, ai_risk, title FROM incidents WHERE status = 'open' ORDER BY "
+        "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, last_seen DESC"
+    ).fetchall()
+    lines = [
+        f"{r['id']} [{r['severity']}]" + (f" 🤖{r['ai_risk']}/5" if r["ai_risk"] else "") + f" — {r['title'][:90]}"
+        for r in rows[:25]
+    ]
+    more = f"\n… ще {len(rows) - 25}" if len(rows) > 25 else ""
+    return ("Відкриті інциденти:\n" + "\n".join(lines) + more) if rows else "Відкритих інцидентів немає."
+
+
 def _callback(con, cfg: dict, cb: dict) -> None:
     act, _, inc_id = (cb.get("data") or "").partition(":")
     inc_id, mid = inc_id.upper(), cb["message"]["message_id"]
@@ -92,6 +106,8 @@ def _command(con, cfg: dict, m: dict) -> None:
     mid = m["message_id"]
     if cmd == "status":
         return _say(cfg, _status(con, cfg), mid)
+    if cmd == "list":
+        return _say(cfg, _list(con), mid)
     if cmd == "help":
         return _say(cfg, HELP, mid)
     if cmd not in ("ack", "investigate", "challenge"):
