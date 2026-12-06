@@ -1,0 +1,13 @@
+[Unit]
+Description=netmon Telegram bot
+After=network-online.target
+
+[Service]
+User=netmon
+EnvironmentFile=-/etc/netmon/netmon.env
+ExecStart=/opt/netmon/bin/netsec bot
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

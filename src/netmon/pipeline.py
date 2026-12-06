@@ -16,21 +16,31 @@ log = logging.getLogger("netmon")
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 
 
-def _send(cfg: dict, text: str, what: str) -> bool:
+def _send(cfg: dict, text: str, what: str, markup: dict | None = None, reply_to: int | None = None):
+    """Telegram message_id (int), True in log mode, None on failure."""
+    mid = True
     if cfg["notify"]["mode"] == "telegram":
         token = os.environ.get("NETMON_TELEGRAM_TOKEN")
         chat = os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
+        body = {"chat_id": chat, "text": text[:4000]}
+        if markup:
+            body["reply_markup"] = markup
+        if reply_to:
+            body["reply_to_message_id"] = reply_to
         try:
-            httpx.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": chat, "text": text},
-                timeout=15,
-            ).raise_for_status()
-        except httpx.HTTPError as e:
+            r = httpx.post(f"https://api.telegram.org/bot{token}/sendMessage", json=body, timeout=15)
+            r.raise_for_status()
+            mid = r.json()["result"]["message_id"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
             log.error("notify %s failed: %s", what, type(e).__name__)  # no URL: it carries the token
-            return False
+            return None
     log.warning("ALERT %s", text)
-    return True
+    return mid
+
+
+def _keyboard(inc_id: str) -> dict:
+    btn = [("✅ Мій", "mine"), ("👤 Гість", "guest"), ("🔎 Розслідувати", "inv")]
+    return {"inline_keyboard": [[{"text": t, "callback_data": f"{c}:{inc_id}"} for t, c in btn]]}
 
 
 def notify(con, cfg: dict, inc_id: str) -> None:
@@ -44,8 +54,10 @@ def notify(con, cfg: dict, inc_id: str) -> None:
     text = f"{cfg['notify'].get('prefix', '')}{inc['id']} [{inc['severity']}] {inc['title']}"
     if inc["ai_risk"] is not None:
         text += f"\n🤖 Ризик {inc['ai_risk']}/5: {inc['ai_summary']}\n➡️ {inc['ai_next']}\n💲${inc['ai_cost']:.4f}"
-    if _send(cfg, text, inc_id):
+    if mid := _send(cfg, text, inc_id, _keyboard(inc_id)):
         con.execute("UPDATE incidents SET notified = 1 WHERE id = ?", (inc_id,))
+        if type(mid) is int:  # lets the bot map replies/buttons back to the incident
+            con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
 
 
 def _raise(con, cfg, **kw) -> str:

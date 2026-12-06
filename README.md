@@ -92,7 +92,20 @@ plain alert goes out.
   the vendor prefix before anything is sent.
 - Budget `ai.budget` (month / day / per investigation), tracked from OpenRouter `usage`; on the cap AI switches
   off and one notice is sent per day. Check with `netsec ai-usage`.
-- Prompts live in [skills/](skills/) (`skills/<name>/SKILL.md`); only `triage` exists so far.
+- Prompts live in [skills/](skills/) (`skills/<name>/SKILL.md`): `triage`, `investigate`, `challenge`.
+
+### Telegram bot and investigations
+
+With `notify.mode: telegram`, incident alerts carry buttons: ✅ Мій / 👤 Гість (ack, remembered as the incident's
+`resolution`) and 🔎 Розслідувати. `netsec bot` (`deploy/netsec-bot.service`) long-polls Telegram and answers only
+the owner's chat (`NETMON_TELEGRAM_CHAT_ID`). Commands: `/status`, `/ack ID`, `/investigate ID`, `/challenge ID`,
+`/help`; as a reply to an alert the ID can be omitted (`ack`, `розслідуй`).
+
+An investigation is a model loop over read-only database tools (incident, device, ports, radio MACs, NVR, IoT
+destinations, syslog lines), at most 6 rounds and `ai.budget.investigation` USD. The report (what happened,
+evidence, risk N/5, what to do) is stored, shown by `netsec show ID` and posted as a reply to the alert. Open
+incidents with triage risk >= 4 are investigated automatically, and a risk >= 4 report gets a second opinion from
+`ai.models.challenge`. The bot and the AI can only read and propose: nothing on the network is ever changed.
 
 ## AI review in CI
 

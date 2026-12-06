@@ -1,0 +1,164 @@
+"""Telegram bot (owner only): alert buttons, commands, auto-investigation. Reads and acks; never acts on the network."""
+
+import logging
+import os
+import time
+
+import httpx
+
+from . import ai, investigate, pipeline
+
+log = logging.getLogger("netmon")
+HELP = (
+    "/status - стан\n/ack ID - закрити\n/investigate ID - розслідувати\n/challenge ID - друга думка\n"
+    "У відповіді на алерт ID можна не вказувати."
+)
+ALIASES = {"розслідуй": "investigate", "start": "help"}
+_ignored: set = set()
+
+
+def _call(method: str, payload: dict, timeout: float = 15) -> dict:
+    token = os.environ.get("NETMON_TELEGRAM_TOKEN")
+    r = httpx.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+def _owner(cfg: dict) -> str:
+    return str(os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"])
+
+
+def _alert_mid(con, inc_id: str) -> int | None:
+    return con.execute("SELECT MAX(message_id) FROM tg_messages WHERE incident_id = ?", (inc_id,)).fetchone()[0]
+
+
+def _say(cfg: dict, text: str, mid: int | None = None) -> None:
+    pipeline._send(cfg, text, "bot", reply_to=mid)
+
+
+def investigate_post(con, cfg: dict, inc_id: str, kind: str = "investigate", mid=None, quiet=False) -> None:
+    """Run an investigation/challenge and post it; high risk chains a challenge."""
+    mid = mid or _alert_mid(con, inc_id)
+    out = investigate.run(con, cfg, inc_id, kind, notice=lambda t: _say(cfg, t))
+    if not out:
+        if not quiet:
+            _say(cfg, "AI недоступний (вимкнено, бюджет або помилка).", mid)
+        return
+    title = "🔎" if kind == "investigate" else "🧐 Друга думка"
+    _say(cfg, f"{title} {inc_id}\n{out['report']}\n💲${out['cost']:.4f}", mid)
+    if kind == "investigate" and (out["risk"] or 0) >= 4:
+        investigate_post(con, cfg, inc_id, "challenge", mid, quiet=True)
+
+
+def _status(con, cfg: dict) -> str:
+    sev = ", ".join(
+        f"{r[0]}: {r[1]}"
+        for r in con.execute("SELECT severity, COUNT(*) FROM incidents WHERE status = 'open' GROUP BY severity")
+    )
+    last = con.execute("SELECT MAX(ts) FROM events").fetchone()[0]
+    now, b = time.time(), cfg["ai"]["budget"]
+    day, month = ai.spent(con, ai.start_of(now, False)), ai.spent(con, ai.start_of(now, True))
+    return (
+        f"Відкриті інциденти: {sev or 'немає'}\n"
+        f"Остання подія: {time.strftime('%Y-%m-%d %H:%M', time.localtime(last)) if last else '-'}\n"
+        f"AI: сьогодні ${day:.2f}/${b['day']:g}, місяць ${month:.2f}/${b['month']:g}, "
+        f"залишок ${max(ai.budget_left(con, cfg, now), 0):.2f}"
+    )
+
+
+def _callback(con, cfg: dict, cb: dict) -> None:
+    act, _, inc_id = (cb.get("data") or "").partition(":")
+    inc_id, mid = inc_id.upper(), cb["message"]["message_id"]
+    exists = con.execute("SELECT 1 FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    try:
+        _call("answerCallbackQuery", {"callback_query_id": cb["id"]})
+    except httpx.HTTPError as e:
+        log.warning("answerCallbackQuery failed: %s", type(e).__name__)
+    if not exists or act not in ("mine", "guest", "inv"):
+        return
+    if act == "inv":
+        investigate_post(con, cfg, inc_id, mid=mid)
+        return
+    con.execute("UPDATE incidents SET status = 'acked', resolution = ? WHERE id = ?", (act, inc_id))
+    _say(cfg, f"{inc_id}: {'мій пристрій' if act == 'mine' else 'гість'}, закрито.", mid)
+
+
+def _command(con, cfg: dict, m: dict) -> None:
+    words = (m.get("text") or "").split()
+    if not words:
+        return
+    cmd = words[0].lower().lstrip("/").split("@")[0]
+    cmd = ALIASES.get(cmd, cmd)
+    mid = m["message_id"]
+    if cmd == "status":
+        return _say(cfg, _status(con, cfg), mid)
+    if cmd == "help":
+        return _say(cfg, HELP, mid)
+    if cmd not in ("ack", "investigate", "challenge"):
+        return
+    inc_id = words[1].upper() if len(words) > 1 else None
+    if not inc_id and (rep := (m.get("reply_to_message") or {}).get("message_id")):
+        row = con.execute("SELECT incident_id FROM tg_messages WHERE message_id = ?", (rep,)).fetchone()
+        inc_id = row[0] if row else None
+    if not inc_id or not con.execute("SELECT 1 FROM incidents WHERE id = ?", (inc_id,)).fetchone():
+        return _say(cfg, "Вкажіть ID інциденту або дайте відповідь на алерт.", mid)
+    if cmd == "ack":
+        con.execute("UPDATE incidents SET status = 'acked' WHERE id = ?", (inc_id,))
+        return _say(cfg, f"{inc_id}: закрито.", mid)
+    investigate_post(con, cfg, inc_id, cmd, _alert_mid(con, inc_id) or mid)
+
+
+def handle(con, cfg: dict, upd: dict) -> None:
+    obj = upd.get("callback_query") or upd.get("message") or {}
+    chat = str(((obj.get("message") or obj).get("chat") or {}).get("id"))
+    if chat != _owner(cfg):  # owner only
+        if chat not in _ignored:
+            _ignored.add(chat)
+            log.warning("bot: ignoring chat %s", chat)
+        return
+    if "callback_query" in upd:
+        _callback(con, cfg, obj)
+    else:
+        _command(con, cfg, obj)
+
+
+def step(con, cfg: dict) -> None:
+    """One long-poll round; offset is persisted so restarts don't replay updates."""
+    row = con.execute("SELECT value FROM ai_state WHERE key = 'tg_offset'").fetchone()
+    body = {"timeout": 50, "allowed_updates": ["message", "callback_query"]}
+    if row:
+        body["offset"] = int(row["value"])
+    for upd in _call("getUpdates", body, timeout=60)["result"]:
+        con.execute(
+            "INSERT OR REPLACE INTO ai_state (key, value) VALUES ('tg_offset', ?)", (str(upd["update_id"] + 1),)
+        )
+        try:
+            handle(con, cfg, upd)
+        except Exception:  # one bad update must not stop the bot
+            log.exception("bot update failed")
+
+
+def auto(con, cfg: dict) -> None:
+    """Investigate one open high-risk incident that has no investigation yet."""
+    row = con.execute(
+        "SELECT id FROM incidents i WHERE status = 'open' AND ai_risk >= 4 AND NOT EXISTS "
+        "(SELECT 1 FROM investigations WHERE incident_id = i.id AND kind = 'investigate') ORDER BY created LIMIT 1"
+    ).fetchone()
+    if row and ai.enabled(cfg):
+        investigate_post(con, cfg, row["id"], quiet=True)
+
+
+def run(con, cfg: dict) -> None:
+    last_auto = 0.0
+    while True:
+        try:
+            step(con, cfg)
+            if time.time() - last_auto >= 60:
+                last_auto = time.time()
+                auto(con, cfg)
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            log.error("bot: %s", type(e).__name__)  # type only: URLs carry the token
+            time.sleep(5)
+        except Exception:
+            log.exception("bot crashed in loop")
+            time.sleep(5)

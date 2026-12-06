@@ -44,8 +44,12 @@ CREATE TABLE IF NOT EXISTS ai_usage (
   id INTEGER PRIMARY KEY, ts INTEGER, purpose TEXT, incident_id TEXT, model TEXT, cost REAL
 );
 CREATE TABLE IF NOT EXISTS ai_state (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS tg_messages (message_id INTEGER PRIMARY KEY, incident_id TEXT);
+CREATE TABLE IF NOT EXISTS investigations (
+  id INTEGER PRIMARY KEY, incident_id TEXT, ts INTEGER, kind TEXT, model TEXT, report TEXT, risk INTEGER, cost REAL
+);
 """
-AI_COLUMNS = {"ai_risk": "INTEGER", "ai_summary": "TEXT", "ai_next": "TEXT", "ai_cost": "REAL"}
+AI_COLUMNS = {"ai_risk": "INTEGER", "ai_summary": "TEXT", "ai_next": "TEXT", "ai_cost": "REAL", "resolution": "TEXT"}
 
 SEVERITIES = ("low", "medium", "high", "critical")
 

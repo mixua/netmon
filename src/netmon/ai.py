@@ -28,30 +28,39 @@ def enabled(cfg: dict) -> bool:
     return bool(cfg["ai"]["enabled"] and os.environ.get("NETMON_OPENROUTER_KEY"))
 
 
-def chat(cfg: dict, model: str, system: str, user: str, max_tokens: int = 1500, transport=None) -> tuple[str, float]:
+def chat_tools(cfg: dict, model: str, messages: list, tools: list | None, max_tokens: int = 1500, transport=None):
+    """One OpenAI-style completion; returns (assistant message dict, cost)."""
     key = os.environ.get("NETMON_OPENROUTER_KEY")
     if not key:
         raise AIError("no key")
     body = {
         "model": model,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "messages": messages,
         "temperature": 0,
         "max_tokens": max_tokens,
         "reasoning": {"effort": "low", "exclude": True},
         "provider": {"zdr": True, "data_collection": "deny"},
         "usage": {"include": True},
     }
+    if tools:
+        body["tools"] = tools
     try:
         with httpx.Client(transport=transport, timeout=cfg["ai"]["timeout"]) as c:
             r = c.post(API, json=body, headers={"Authorization": f"Bearer {key}", "X-Title": "netmon"})
             r.raise_for_status()
             resp = r.json()
-        text = resp["choices"][0]["message"].get("content") or ""
+        msg = resp["choices"][0]["message"]
         cost = (resp.get("usage") or {}).get("cost")
         cost = float(cost) if cost is not None else float(cfg["ai"]["budget"]["investigation"])  # unknown: pessimistic
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
         raise AIError(f"request failed: {type(e).__name__}") from None  # no URL/body: keep secrets out of logs
-    return text, cost
+    return msg, cost
+
+
+def chat(cfg: dict, model: str, system: str, user: str, max_tokens: int = 1500, transport=None) -> tuple[str, float]:
+    msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    msg, cost = chat_tools(cfg, model, msgs, None, max_tokens, transport)
+    return msg.get("content") or "", cost
 
 
 def start_of(now: float, month: bool) -> float:

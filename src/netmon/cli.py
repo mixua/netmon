@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import ai, config, db, pipeline
+from . import ai, bot, config, db, pipeline
 
 
 def _t(ts: int | None) -> str:
@@ -30,6 +30,8 @@ def cmd_show(con, a, cfg):
     )
     if r["ai_risk"] is not None:
         print(f"ai: risk {r['ai_risk']}/5  {r['ai_summary']}\n    next: {r['ai_next']}  (${r['ai_cost']:.4f})")
+    for i in con.execute("SELECT * FROM investigations WHERE incident_id = ? ORDER BY id", (r["id"],)):
+        print(f"{i['kind']} {_t(i['ts'])} {i['model']} risk={i['risk']} ${i['cost']:.4f}\n{i['report']}")
     print("events:")
     for e in con.execute("SELECT * FROM events WHERE incident_id = ? ORDER BY ts", (r["id"],)):
         print(f"  {_t(e['ts'])}  {e['source']}/{e['kind']}  {e['subject']}  {e['data']}")
@@ -73,6 +75,10 @@ def cmd_syslog(con, a, cfg):
     pipeline.run_syslog(con, cfg)
 
 
+def cmd_bot(con, a, cfg):
+    bot.run(con, cfg)
+
+
 def cmd_import_legacy(con, a, cfg):
     """Imports legacy known_macs.txt (mac<TAB>ip<TAB>name) and known.txt ("ip port") as baselines."""
     d, now, nd, np_ = Path(a.dir), int(time.time()), 0, 0
@@ -113,6 +119,7 @@ def main(argv=None):
     sub.add_parser("collect", help="one collector pass (timer)").set_defaults(fn=cmd_collect)
     sub.add_parser("probe", help="reachability probe of watched devices (timer)").set_defaults(fn=cmd_probe)
     sub.add_parser("syslog", help="syslog watcher daemon").set_defaults(fn=cmd_syslog)
+    sub.add_parser("bot", help="Telegram bot daemon").set_defaults(fn=cmd_bot)
     s = sub.add_parser("import-legacy", help="import legacy netmon baselines")
     s.add_argument("dir")
     s.set_defaults(fn=cmd_import_legacy)

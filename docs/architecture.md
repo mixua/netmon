@@ -25,9 +25,11 @@
 | `wifi_clients` | Wi-Fi clients per AP and band (Archer); inventory only, no rule uses it yet |
 | `radio_macs` | MACs seen in each airOS radio's bridge table |
 | `events` | every raw observation that matched a rule, JSON payload, linked to an incident |
-| `incidents` | `NS-MMDD-NNN`, rule, key (`rule:subject`), severity, status (`open`/`acked`), count; AI triage in `ai_risk`, `ai_summary`, `ai_next`, `ai_cost` (added by migration on older DBs) |
+| `incidents` | `NS-MMDD-NNN`, rule, key (`rule:subject`), severity, status (`open`/`acked`), count; AI triage in `ai_risk`, `ai_summary`, `ai_next`, `ai_cost`, owner `resolution` (`mine` / `guest`), added by migration on older DBs |
 | `ai_usage` | every model call: time, purpose, incident, model, cost (budget source) |
-| `ai_state` | tiny key/value (`budget_notice` = day the cap notice was sent) |
+| `ai_state` | tiny key/value (`budget_notice` = day the cap notice was sent, `tg_offset` = Telegram update offset) |
+| `tg_messages` | Telegram alert `message_id` -> incident, so replies and buttons find the incident |
+| `investigations` | AI investigation / challenge reports: incident, kind, model, report, risk, cost |
 
 **Incident IDs** — `NS-` + local month/day + a three-digit counter. The counter keeps growing for the same
 `MMDD` across years, so IDs never collide.
@@ -52,6 +54,8 @@ that fills it, e.g. (placeholders):
 
 `ai.py`: OpenRouter client (ZDR, usage cost), budget guard over `ai_usage`, pseudonymisation, triage. `notify`
 triages a new incident first (bounded by `ai.timeout`) and falls back to the plain alert on any failure.
+`investigate.py`: tool-calling loop (OpenRouter `tools`) over read-only SQL tools, max 6 rounds, capped by
+`ai.budget.investigation`; a second model critiques reports with risk >= 4. `bot.py`: owner-only Telegram bot.
 Prompts are `skills/<name>/SKILL.md` (`NETMON_SKILLS` overrides the folder, the Docker image sets it).
 
 ## Processes
@@ -60,8 +64,9 @@ Prompts are `skills/<name>/SKILL.md` (`NETMON_SKILLS` overrides the folder, the 
   (hourly). Each collector is isolated: a failure is logged and the next one runs.
 - `netsec probe` — TCP reachability of `watch` devices, every 5 minutes (`netsec-probe.timer`).
 - `netsec syslog` — long-running syslog watcher.
+- `netsec bot` — long-running Telegram bot (buttons, commands, auto-investigation of risk >= 4); the core works without it.
 
-All three (`collect`, `probe`, `syslog`) write to the same SQLite file (WAL mode, `BEGIN IMMEDIATE` per event).
+All of them write to the same SQLite file (WAL mode, `BEGIN IMMEDIATE` per event).
 
 ## Shadow mode
 

@@ -116,7 +116,7 @@ def test_triage_failures_return_none(con):
 
 def test_notify_with_and_without_ai(con, monkeypatch, caplog):
     sent = []
-    monkeypatch.setattr(pipeline, "_send", lambda cfg, text, what: sent.append(text) or True)
+    monkeypatch.setattr(pipeline, "_send", lambda cfg, text, what, *a, **k: sent.append(text) or True)
     real = ai.chat
     monkeypatch.setattr(ai, "chat", lambda *a, **k: real(*a[:5], **{**k, "transport": mock(json.dumps(REPLY), 0.0123)}))
     pipeline.notify(con, CFG, incident(con))
@@ -137,7 +137,7 @@ def test_notify_with_and_without_ai(con, monkeypatch, caplog):
 
 def test_budget_notice_goes_through_notify(con, monkeypatch):
     sent = []
-    monkeypatch.setattr(pipeline, "_send", lambda cfg, text, what: sent.append(text) or True)
+    monkeypatch.setattr(pipeline, "_send", lambda cfg, text, what, *a, **k: sent.append(text) or True)
     ai.record_usage(con, "triage", None, "m", 5.0, T0)
     monkeypatch.setattr(ai.time, "time", lambda: T0)
     pipeline.notify(con, CFG, incident(con))

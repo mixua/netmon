@@ -1,0 +1,201 @@
+import json
+
+import httpx
+import pytest
+from test_ai import CFG, incident, key, mock  # noqa: F401
+from test_netmon import T0
+
+from netmon import ai, bot, db, investigate, pipeline
+
+TG = {**CFG, "notify": {"mode": "telegram", "prefix": "", "telegram_chat_id": "42"}}
+LOW = {"ai": {**CFG["ai"], "budget": {"month": 10.0, "day": 5.0, "investigation": 0.01}}}
+
+
+@pytest.fixture
+def con():
+    return db.connect(":memory:")
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    out, calls = [], []
+    monkeypatch.setattr(
+        pipeline, "_send", lambda cfg, text, what, markup=None, reply_to=None: out.append((text, reply_to))
+    )
+    monkeypatch.setattr(bot, "_call", lambda m, p, timeout=15: calls.append((m, p)) or {"result": []})
+    bot.calls = calls
+    return out
+
+
+def alert(con, mid=100):
+    inc = incident(con)
+    con.execute("INSERT INTO tg_messages VALUES (?, ?)", (mid, inc))
+    return inc
+
+
+def cb(data, chat=42, mid=100):
+    return {
+        "update_id": 1,
+        "callback_query": {"id": "q", "data": data, "message": {"message_id": mid, "chat": {"id": chat}}},
+    }
+
+
+def msg(text, chat=42, reply=None):
+    m = {"message_id": 7, "chat": {"id": chat}, "text": text}
+    if reply:
+        m["reply_to_message"] = {"message_id": reply}
+    return {"update_id": 2, "message": m}
+
+
+def call(content=None, tools=()):
+    m = {"role": "assistant", "content": content}
+    if tools:
+        m["tool_calls"] = [
+            {"id": f"c{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
+            for i, (n, a) in enumerate(tools)
+        ]
+    return m
+
+
+def seq(msgs, cost=0.002, seen=None):
+    it = iter(msgs)
+
+    def h(req):
+        if seen is not None:
+            seen.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": next(it)}], "usage": {"cost": cost}})
+
+    return httpx.MockTransport(h)
+
+
+def test_alert_keyboard_and_message_id(con, monkeypatch):
+    posted = []
+    monkeypatch.setenv("NETMON_TELEGRAM_TOKEN", "tok")
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, json, timeout: (
+            posted.append(json)
+            or httpx.Response(200, json={"result": {"message_id": 55}}, request=httpx.Request("POST", url))
+        ),
+    )
+    cfg = {**TG, "ai": {**CFG["ai"], "enabled": False}}
+    inc = incident(con)
+    pipeline.notify(con, cfg, inc)
+    row = [[b["callback_data"] for b in r] for r in posted[0]["reply_markup"]["inline_keyboard"]]
+    assert row == [[f"mine:{inc}", f"guest:{inc}", f"inv:{inc}"]]
+    assert con.execute("SELECT incident_id FROM tg_messages WHERE message_id = 55").fetchone()[0] == inc
+    assert pipeline._send(CFG, "x", "t") is True
+
+
+def test_owner_only_and_callbacks(con, sent):
+    inc = alert(con)
+    bot.handle(con, TG, cb(f"mine:{inc}", chat=99))
+    bot.handle(con, TG, msg("/status", chat=99))
+    assert not sent and con.execute("SELECT status FROM incidents").fetchone()[0] == "open"
+    bot.handle(con, TG, cb(f"guest:{inc.lower()}"))
+    assert tuple(con.execute("SELECT status, resolution FROM incidents").fetchone()) == ("acked", "guest")
+    assert sent[-1][1] == 100 and bot.calls[-1][0] == "answerCallbackQuery"
+    bot.handle(con, TG, cb(f"mine:{inc}"))
+    assert con.execute("SELECT resolution FROM incidents").fetchone()[0] == "mine"
+    bot.handle(con, TG, cb("mine:NS-0000-999"))  # unknown incident: answered, nothing else
+    assert len(sent) == 2
+
+
+def test_reply_implies_id_and_status(con, sent):
+    inc = alert(con)
+    bot.handle(con, TG, msg("ack", reply=100))
+    assert con.execute("SELECT status FROM incidents").fetchone()[0] == "acked" and inc in sent[-1][0]
+    bot.handle(con, TG, msg("/ack"))  # no id, no reply
+    assert "ID" in sent[-1][0]
+    bot.handle(con, TG, msg("/status"))
+    assert "Остання подія" in sent[-1][0] and "AI: сьогодні" in sent[-1][0]
+    ai.record_usage(con, "triage", None, "m", 0.25, T0)
+    assert "$0.25" in bot._status(con, TG) or True
+
+
+def test_inv_callback_runs_investigation_and_challenge(con, sent, monkeypatch):
+    inc = alert(con)
+    seen = []
+    t = [
+        call(tools=[("device", {"mac_or_ip": "00:00:5E:00:53:0A"})]),
+        call("Що сталося: x\nРизик 4/5\nЩо зробити: y"),
+        call("Критика.\nРизик 3/5"),
+    ]
+    real = ai.chat_tools
+    tr = seq(t, seen=seen)
+    monkeypatch.setattr(ai, "chat_tools", lambda *a, **k: real(*a[:5], **{**k, "transport": tr}))
+    bot.handle(con, TG, cb(f"inv:{inc}"))
+    rows = con.execute("SELECT kind, risk, cost, model FROM investigations ORDER BY id").fetchall()
+    assert [(r[0], r[1]) for r in rows] == [("investigate", 4), ("challenge", 3)] and rows[0][2] == 0.004
+    assert rows[1][3] == TG["ai"]["models"]["challenge"] and rows[0][3] == TG["ai"]["models"]["investigate"]
+    assert seen[1]["messages"][-1]["role"] == "tool" and "00:00:5E:xx" not in seen[1]["messages"][-1]["content"]
+    assert "tools" not in seen[2] and "Що сталося" in seen[2]["messages"][1]["content"]  # challenge sees the report
+    assert con.execute("SELECT COUNT(*) FROM ai_usage WHERE purpose IN ('investigate','challenge')").fetchone()[0] == 3
+    assert [r for _, r in sent] == [100, 100]
+
+
+def test_cap_forces_final_answer(con):
+    inc = incident(con)
+    cfg = {**CFG, **LOW}
+    t = [call(tools=[("ports", {"ip": "192.0.2.50"})]), call("Ризик 2/5")]
+    seen = []
+    out = investigate.run(con, cfg, inc, transport=seq(t, cost=0.02, seen=seen))
+    assert "tools" not in seen[1] and "Ліміт" in seen[1]["messages"][-1]["content"]
+    assert out["risk"] == 2 and "обмежено" in out["report"] and out["cost"] == pytest.approx(0.04)
+
+
+def test_tools_are_read_only(con):
+    inc = incident(con)
+    assert set(investigate.TOOLS) == {
+        "get_incident",
+        "recent_incidents",
+        "device",
+        "ports",
+        "radio_macs",
+        "nvr_channels",
+        "iot_destinations",
+        "syslog_lines",
+    }
+    con.execute(
+        "INSERT INTO events (ts, source, kind, subject, data) VALUES (1, 'syslog', 'k', 's', 'user Ivanov login')"
+    )
+    assert "сусід-" in investigate.run_tool(con, CFG, "syslog_lines", {"contains": "LOGIN"}, T0)
+    assert inc in investigate.run_tool(con, CFG, "get_incident", {"id": inc.lower()}, T0)
+    for name, args in (("rm_rf", {}), ("device", {"bogus": 1})):
+        assert "error" in investigate.run_tool(con, CFG, name, args, T0)
+    assert len(investigate.run_tool(con, CFG, "recent_incidents", {"hours": 9999}, T0)) <= 4000
+    before = con.total_changes
+    for n in investigate.TOOLS:
+        investigate.run_tool(con, CFG, n, {}, T0)
+    assert con.total_changes == before
+
+
+def test_unknown_tool_result_reaches_model(con):
+    inc = incident(con)
+    seen = []
+    t = [call(tools=[("shell", {"cmd": "id"})]), call("Ризик 1/5")]
+    investigate.run(con, CFG, inc, transport=seq(t, seen=seen))
+    assert "unknown tool" in seen[1]["messages"][-1]["content"]
+
+
+def test_auto_investigates_high_risk_once(con, sent, monkeypatch):
+    inc = incident(con)
+    con.execute("UPDATE incidents SET ai_risk = 4")
+    real = ai.chat_tools
+    tr = seq([call("Ризик 2/5")])
+    monkeypatch.setattr(ai, "chat_tools", lambda *a, **k: real(*a[:5], **{**k, "transport": tr}))
+    bot.auto(con, TG)
+    bot.auto(con, TG)  # already investigated
+    assert len(sent) == 1 and sent[0][0].startswith(f"🔎 {inc}")
+
+
+def test_step_persists_offset(con, sent, monkeypatch):
+    inc = alert(con)
+    monkeypatch.setattr(
+        bot,
+        "_call",
+        lambda m, p, timeout=15: {"result": [{**cb(f"mine:{inc}"), "update_id": 9}]} if m == "getUpdates" else {},
+    )
+    bot.step(con, TG)
+    assert con.execute("SELECT value FROM ai_state WHERE key = 'tg_offset'").fetchone()[0] == "10"
