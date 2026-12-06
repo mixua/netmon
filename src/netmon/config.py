@@ -37,7 +37,7 @@ DEFAULTS = {
         "timeout": 25,
         "redact": [],
     },
-    "notify": {"mode": "log", "telegram_chat_id": None, "prefix": ""},
+    "notify": {"mode": "log", "telegram_chat_id": None, "telegram_owner_id": None, "prefix": ""},
 }
 
 

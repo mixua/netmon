@@ -20,7 +20,7 @@ def con():
 def sent(monkeypatch):
     out, calls = [], []
     monkeypatch.setattr(
-        pipeline, "_send", lambda cfg, text, what, markup=None, reply_to=None: out.append((text, reply_to))
+        pipeline, "_send", lambda cfg, text, what, markup=None, reply_to=None, chat=None: out.append((text, reply_to))
     )
     monkeypatch.setattr(bot, "_call", lambda m, p, timeout=15: calls.append((m, p)) or {"result": []})
     bot.calls = calls
@@ -33,15 +33,20 @@ def alert(con, mid=100):
     return inc
 
 
-def cb(data, chat=42, mid=100):
+def cb(data, chat=42, mid=100, user=5):
     return {
         "update_id": 1,
-        "callback_query": {"id": "q", "data": data, "message": {"message_id": mid, "chat": {"id": chat}}},
+        "callback_query": {
+            "id": "q",
+            "data": data,
+            "from": {"id": user},
+            "message": {"message_id": mid, "chat": {"id": chat}},
+        },
     }
 
 
-def msg(text, chat=42, reply=None):
-    m = {"message_id": 7, "chat": {"id": chat}, "text": text}
+def msg(text, chat=42, reply=None, user=5):
+    m = {"message_id": 7, "chat": {"id": chat}, "from": {"id": user}, "text": text}
     if reply:
         m["reply_to_message"] = {"message_id": reply}
     return {"update_id": 2, "message": m}
@@ -265,3 +270,23 @@ def test_ack_several(monkeypatch):
     status = {r[0]: r[1] for r in con.execute("SELECT id, status FROM incidents")}
     assert [status[i] for i in ids] == ["acked", "acked", "open"]
     assert "Не знайдено: 99" in said[0]
+
+
+def test_channel_alerts_owner_dm_commands(con, monkeypatch):
+    out = []
+    monkeypatch.setattr(
+        pipeline,
+        "_send",
+        lambda cfg, text, what, markup=None, reply_to=None, chat=None: out.append((text, reply_to, chat)),
+    )
+    monkeypatch.setattr(bot, "_call", lambda m, p, timeout=15: {"result": []})
+    ch = {**TG, "notify": {**TG["notify"], "telegram_chat_id": "-1001", "telegram_owner_id": "5"}}
+    inc = alert(con)
+    bot.handle(con, ch, cb(f"mine:{inc}", chat=-1001, user=6))  # subscriber's tap: ignored
+    bot.handle(con, ch, msg("/status", chat=6, user=6))  # stranger's DM: ignored
+    bot.handle(con, ch, {"update_id": 3, "channel_post": {"chat": {"id": -1001}, "text": "/ack 1"}})
+    assert not out and con.execute("SELECT status FROM incidents").fetchone()[0] == "open"
+    bot.handle(con, ch, msg("/status", chat=5))  # owner's DM: answered there
+    assert out[-1][2] == "5" and out[-1][1] == 7
+    bot.handle(con, ch, cb(f"guest:{inc}", chat=-1001))  # owner's tap in the channel: answered in the channel
+    assert out[-1][2] is None and con.execute("SELECT resolution FROM incidents").fetchone()[0] == "guest"

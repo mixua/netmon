@@ -16,12 +16,12 @@ log = logging.getLogger("netmon")
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 
 
-def _send(cfg: dict, text: str, what: str, markup: dict | None = None, reply_to: int | None = None):
+def _send(cfg: dict, text: str, what: str, markup=None, reply_to: int | None = None, chat: str | None = None):
     """Telegram message_id (int), True in log mode, None on failure."""
     mid = True
     if cfg["notify"]["mode"] == "telegram":
         token = os.environ.get("NETMON_TELEGRAM_TOKEN")
-        chat = os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
+        chat = chat or os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
         body = {"chat_id": chat, "text": text[:4000]}
         if markup:
             body["reply_markup"] = markup
