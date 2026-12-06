@@ -1,5 +1,6 @@
 """Telegram bot (owner only): alert buttons, commands, auto-investigation. Reads and acks; never acts on the network."""
 
+import difflib
 import logging
 import os
 import re
@@ -169,6 +170,9 @@ def _command(con, cfg: dict, m: dict) -> None:
     cmd = ALIASES.get(cmd, cmd)
     mid = m["message_id"]
     if cmd not in COMMANDS:
+        if words[0].startswith("/"):  # a mistyped command deserves a hint; plain chatter is ignored
+            near = difflib.get_close_matches(cmd, COMMANDS, n=1, cutoff=0.5)
+            _say(cfg, f"Невідома команда /{cmd}." + (f" Можливо, /{near[0]}?" if near else "") + " Див. /help", mid)
         return
     if cmd == "status":
         return _say(cfg, _status(con, cfg), mid)

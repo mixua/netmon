@@ -230,7 +230,10 @@ def test_every_command_is_documented_and_answers(monkeypatch):
         bot._command(con, cfg, {"message_id": 1, "text": f"/{c} {inc}"})
         assert said, f"/{c} gave no answer"
     said.clear()
-    bot._command(con, cfg, {"message_id": 1, "text": "/undocumented"})
+    bot._command(con, cfg, {"message_id": 1, "text": "/ask 007"})
+    assert said and "/ack" in said[0]  # typo gets a hint, nothing else happens
+    said.clear()
+    bot._command(con, cfg, {"message_id": 1, "text": "привіт"})
     assert not said
 
 
