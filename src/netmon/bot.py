@@ -9,12 +9,56 @@ import httpx
 from . import ai, investigate, pipeline
 
 log = logging.getLogger("netmon")
-HELP = (
-    "/status - стан\n/list - відкриті інциденти\n/ack ID - закрити\n"
-    "/investigate ID - розслідувати\n/challenge ID - друга думка\n"
-    "У відповіді на алерт ID можна не вказувати."
-)
+# Single source for /help, the Telegram menu and what the bot accepts: a command missing here is ignored.
+COMMANDS = {
+    "status": "стан: відкриті інциденти за рівнем, остання подія, витрати AI",
+    "list": "відкриті інциденти, від найсерйозніших, з оцінкою AI",
+    "show": "ID — подробиці інциденту: події, оцінка AI, останнє розслідування",
+    "ack": "ID — закрити інцидент",
+    "investigate": "ID — AI-розслідування (сильна модель, лише читання бази)",
+    "challenge": "ID — друга думка іншої моделі щодо розслідування",
+    "help": "ця довідка",
+}
+NEEDS_ID = {"show", "ack", "investigate", "challenge"}
 ALIASES = {"розслідуй": "investigate", "start": "help"}
+
+
+def help_text(cfg: dict) -> str:
+    b = cfg["ai"]["budget"]
+    cmds = "\n".join(f"/{c} {d}" if c in NEEDS_ID else f"/{c} — {d}" for c, d in COMMANDS.items())
+    return (
+        f"Команди:\n{cmds}\n\n"
+        "Відповідь на алерт: ID можна не писати («ack», «розслідуй», «/show»).\n\n"
+        "Кнопки під алертом:\n✅ Мій — це мій пристрій, закрити\n👤 Гість — гість, закрити\n"
+        "🔎 Розслідувати — запустити AI-розслідування\n\n"
+        "Автоматично:\n• кожен новий інцидент отримує оцінку AI (ризик 1–5, наступний крок)\n"
+        "• ризик 4–5 → розслідування і друга думка без запиту\n"
+        f"• бюджет AI: ${b['day']:g}/день, ${b['month']:g}/місяць, ${b['investigation']:g}/розслідування; "
+        "на межі AI вимикається, сповіщення йдуть далі\n\n"
+        "netmon лише спостерігає: нічого не блокує і не змінює в мережі."
+    )
+
+
+def _show(con, inc_id: str) -> str:
+    r = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    t = lambda ts: time.strftime("%m-%d %H:%M", time.localtime(ts))  # noqa: E731
+    out = [
+        f"{r['id']} [{r['severity']}] {r['status']}" + (f" ({r['resolution']})" if r["resolution"] else ""),
+        r["title"],
+        f"Повторів: {r['count']}, перший {t(r['created'])}, останній {t(r['last_seen'])}",
+    ]
+    if r["ai_risk"]:
+        out.append(f"🤖 Ризик {r['ai_risk']}/5: {r['ai_summary']}\n➡️ {r['ai_next']}")
+    ev = con.execute("SELECT ts, data FROM events WHERE incident_id = ? ORDER BY ts DESC LIMIT 3", (inc_id,))
+    out += [f"• {t(e['ts'])} {e['data'][:200]}" for e in ev]
+    inv = con.execute(
+        "SELECT kind, risk, report FROM investigations WHERE incident_id = ? ORDER BY id DESC LIMIT 1", (inc_id,)
+    ).fetchone()
+    if inv:
+        out.append(f"Останнє {'розслідування' if inv['kind'] == 'investigate' else 'друга думка'}:\n{inv['report']}")
+    return "\n".join(out)
+
+
 _ignored: set = set()
 
 
@@ -104,20 +148,22 @@ def _command(con, cfg: dict, m: dict) -> None:
     cmd = words[0].lower().lstrip("/").split("@")[0]
     cmd = ALIASES.get(cmd, cmd)
     mid = m["message_id"]
+    if cmd not in COMMANDS:
+        return
     if cmd == "status":
         return _say(cfg, _status(con, cfg), mid)
     if cmd == "list":
         return _say(cfg, _list(con), mid)
     if cmd == "help":
-        return _say(cfg, HELP, mid)
-    if cmd not in ("ack", "investigate", "challenge"):
-        return
+        return _say(cfg, help_text(cfg), mid)
     inc_id = words[1].upper() if len(words) > 1 else None
     if not inc_id and (rep := (m.get("reply_to_message") or {}).get("message_id")):
         row = con.execute("SELECT incident_id FROM tg_messages WHERE message_id = ?", (rep,)).fetchone()
         inc_id = row[0] if row else None
     if not inc_id or not con.execute("SELECT 1 FROM incidents WHERE id = ?", (inc_id,)).fetchone():
         return _say(cfg, "Вкажіть ID інциденту або дайте відповідь на алерт.", mid)
+    if cmd == "show":
+        return _say(cfg, _show(con, inc_id), mid)
     if cmd == "ack":
         con.execute("UPDATE incidents SET status = 'acked' WHERE id = ?", (inc_id,))
         return _say(cfg, f"{inc_id}: закрито.", mid)
@@ -164,7 +210,16 @@ def auto(con, cfg: dict) -> None:
         investigate_post(con, cfg, row["id"], quiet=True)
 
 
+def set_menu() -> None:
+    cmds = [{"command": c, "description": d.removeprefix("ID — ")[:256]} for c, d in COMMANDS.items()]
+    try:
+        _call("setMyCommands", {"commands": cmds})
+    except httpx.HTTPError as e:
+        log.warning("setMyCommands failed: %s", type(e).__name__)
+
+
 def run(con, cfg: dict) -> None:
+    set_menu()
     last_auto = 0.0
     while True:
         try:

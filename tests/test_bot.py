@@ -212,3 +212,23 @@ def test_list_orders_open_by_severity():
     con.execute("UPDATE incidents SET status = 'acked' WHERE id = ?", (done,))
     text = bot._list(con)
     assert text.index(crit) < text.index(low) and done not in text
+
+
+def test_every_command_is_documented_and_answers(monkeypatch):
+    from netmon import bot, config, db
+
+    con = db.connect(":memory:")
+    inc, _ = db.record(con, source="t", kind="k", subject="s", data={}, severity="low", title="t", window=60, now=1.0)
+    cfg = {**config.DEFAULTS}
+    said = []
+    monkeypatch.setattr(bot, "_say", lambda cfg, text, mid=None: said.append(text))
+    monkeypatch.setattr(bot, "investigate_post", lambda *a, **k: said.append("inv"))
+    text = bot.help_text(cfg)
+    for c in bot.COMMANDS:
+        assert f"/{c}" in text
+        said.clear()
+        bot._command(con, cfg, {"message_id": 1, "text": f"/{c} {inc}"})
+        assert said, f"/{c} gave no answer"
+    said.clear()
+    bot._command(con, cfg, {"message_id": 1, "text": "/undocumented"})
+    assert not said

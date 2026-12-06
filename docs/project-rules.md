@@ -28,6 +28,9 @@ Private specifics (addresses, devices, topology) are deliberately not here and m
 - SQLite; Docker with host networking, only `NET_RAW`/`NET_ADMIN`, non-root, must not touch host networking.
 - Minimal code: no speculative abstractions; one runnable test for non-trivial logic; short one-line comments.
 - Commits: owner's identity, short human one-line messages, no AI attribution trailers.
+- Bot help is always current: every Telegram command lives in `bot.COMMANDS` (it drives `/help`, the Telegram menu
+  and what the bot accepts); behaviour changes visible to the owner (buttons, automatic actions, budget) update
+  `bot.help_text` in the same change.
 - Secrets only via environment / files outside the repo; never logged.
 
 ## Roadmap
