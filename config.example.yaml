@@ -10,6 +10,10 @@ mikrotik:
   user: monitor                       # read-only RouterOS user
   key: /run/secrets/mikrotik_monitor  # SSH private key
   routers: [192.0.2.1]
+  iot_dst_list: IOT-DST               # address list the router fills with IoT outbound destinations
+
+escalate:                             # incident kind -> repeat count that makes it critical
+  router_login_failure: 5
 
 ports:
   gnmap_file: null       # shadow mode: path to an existing scanner's -oG output instead of running nmap

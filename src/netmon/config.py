@@ -7,7 +7,8 @@ DEFAULTS = {
     "db": "/var/lib/netmon/netmon.db",
     "home_net": None,
     "names": {},
-    "mikrotik": {"user": "monitor", "key": None, "routers": []},
+    "mikrotik": {"user": "monitor", "key": None, "routers": [], "iot_dst_list": "IOT-DST"},
+    "escalate": {"router_login_failure": 5},
     "ports": {"gnmap_file": None, "exclude": [], "nmap_args": ["-F", "--open", "-n"]},
     "syslog": {
         "listen": "0.0.0.0:5514",

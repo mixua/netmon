@@ -21,6 +21,11 @@ NAT = (
     ' . "|" . [/ip firewall nat get $n to-ports])}'
 )
 
+# addresses in the list the router fills from IoT traffic (read-only)
+IOT_DST = (
+    ":foreach a in=[/ip firewall address-list find where list=%s] do={:put [/ip firewall address-list get $a address]}"
+)
+
 MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 
@@ -40,6 +45,13 @@ def ssh(router: str, user: str, key: str | None, command: str) -> str:
         args += ["-i", key]
     r = subprocess.run([*args, f"{user}@{router}", command], capture_output=True, text=True, timeout=60)
     return r.stdout.replace("\r", "") if r.returncode == 0 else ""
+
+
+def _in_home(addr: str, home_net: str) -> bool:
+    try:
+        return ipaddress.ip_address(addr) in ipaddress.ip_network(home_net)
+    except ValueError:  # CIDR/hostname entries are kept
+        return False
 
 
 def is_randomized(mac: str) -> bool:
@@ -91,20 +103,25 @@ def parse(lease_out: str, arp_out: str, home_net: str) -> tuple[dict, set[str], 
     return devices, static, arp
 
 
-def collect(cfg: dict) -> tuple[dict, set[str], list[tuple[str, str]], dict[str, set[str]], int]:
-    """Returns (devices, static_ips, arp_pairs, {router: nat_rules}, routers_answered)."""
+def collect(cfg: dict) -> tuple[dict, set[str], list[tuple[str, str]], dict[str, set[str]], int, dict[str, set[str]]]:
+    """Returns (devices, static_ips, arp_pairs, {router: nat_rules}, routers_answered, {router: iot_dst_addresses})."""
     mt = cfg["mikrotik"]
-    leases, arps, nat, ok = [], [], {}, 0
+    leases, arps, nat, iot, ok = [], [], {}, {}, 0
     for router in mt["routers"]:
         lo = ssh(router, mt["user"], mt["key"], LEASES)
         ao = ssh(router, mt["user"], mt["key"], ARP)
         no = ssh(router, mt["user"], mt["key"], NAT + ';:put "END"')
         nat_ok = no.rstrip().endswith("END")
         no = no.rstrip().removesuffix("END")
+        io = ssh(router, mt["user"], mt["key"], IOT_DST % mt["iot_dst_list"] + ';:put "END"')
         ok += bool(lo or ao)
         leases.append(lo)
         arps.append(ao)
         if (lo or ao) and nat_ok:  # empty output of a successful command = no dstnat rules
             nat[router] = parse_nat(no)
+        if (lo or ao) and io.rstrip().endswith("END"):
+            iot[router] = {
+                a for ln in io.rstrip().removesuffix("END").split() if not _in_home(a := ln.strip(), cfg["home_net"])
+            }
     devices, static, arp = parse("\n".join(leases), "\n".join(arps), cfg["home_net"])
-    return devices, static, arp, nat, ok
+    return devices, static, arp, nat, ok, iot

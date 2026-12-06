@@ -267,7 +267,11 @@ def test_nat_read_needs_end_marker(monkeypatch):
     from netmon import config
     from netmon.collectors import mikrotik
 
-    cfg = {**config.DEFAULTS, "home_net": "192.0.2.0/24", "mikrotik": {"user": "m", "key": None, "routers": ["r"]}}
+    cfg = {
+        **config.DEFAULTS,
+        "home_net": "192.0.2.0/24",
+        "mikrotik": {"user": "m", "key": None, "routers": ["r"], "iot_dst_list": "L"},
+    }
     replies = {"LEASE": "00:00:5E:00:53:01|192.0.2.10|true|nas", "ARP": "", "NAT": "END"}
 
     def fake(router, user, key, cmd):
@@ -277,3 +281,44 @@ def test_nat_read_needs_end_marker(monkeypatch):
     assert mikrotik.collect(cfg)[3] == {"r": set()}  # answered, no dstnat rules
     replies["NAT"] = ""  # failed/truncated read
     assert mikrotik.collect(cfg)[3] == {}
+
+
+def test_login_failure_escalates(con, monkeypatch):
+    sent = []
+    monkeypatch.setattr(pipeline, "notify", lambda c, cfg, i: sent.append(i))
+    for i in range(4):
+        sys(con, "login failure for user admin from 198.51.100.7 via ssh", i)
+    assert len(sent) == 1
+    assert con.execute("SELECT severity FROM incidents").fetchone()[0] == "high"
+    sys(con, "login failure for user admin from 198.51.100.7 via ssh", 4)
+    inc = con.execute("SELECT * FROM incidents").fetchone()
+    assert inc["severity"] == "critical" and inc["title"].startswith("Перебір паролів (5 спроб): ")
+    assert len(sent) == 2
+    sys(con, "login failure for user admin from 198.51.100.7 via ssh", 5)
+    assert len(sent) == 2 and con.execute("SELECT title FROM incidents").fetchone()[0].count("Перебір") == 1
+
+
+def test_iot_dests(con, monkeypatch):
+    r = "192.0.2.1"
+    assert pipeline.update_iot_dests(con, CFG, {r: set()}, T0) == []  # empty baseline
+    assert pipeline.update_iot_dests(con, CFG, {r: {"203.0.113.5"}}, T0 + 1)
+    inc = con.execute("SELECT * FROM incidents").fetchone()
+    assert inc["severity"] == "medium" and "203.0.113.5" in inc["title"] and "gw" in inc["title"]
+    assert pipeline.update_iot_dests(con, CFG, {r: {"203.0.113.5"}}, T0 + 2) == []  # known now
+
+    cfg = {**CFG, "mikrotik": {"user": "m", "key": None, "routers": ["r"], "iot_dst_list": "IOT-DST"}}
+    replies = {"IOT": "192.0.2.50\n198.51.100.9\nEND"}
+
+    def fake(router, user, key, cmd):
+        return (
+            replies["IOT"]
+            if "address-list" in cmd
+            else "00:00:5E:00:53:01|192.0.2.10|true|nas"
+            if "lease" in cmd
+            else ""
+        )
+
+    monkeypatch.setattr(mikrotik, "ssh", fake)
+    assert mikrotik.collect(cfg)[5] == {"r": {"198.51.100.9"}}  # home_net address ignored
+    replies["IOT"] = "198.51.100.9\n"  # no END marker
+    assert mikrotik.collect(cfg)[5] == {}

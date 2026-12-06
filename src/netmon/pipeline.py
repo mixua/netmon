@@ -40,6 +40,14 @@ def _raise(con, cfg, **kw) -> str:
     inc_id, new = db.record(con, **kw)
     if new:
         notify(con, cfg, inc_id)
+    elif (n := cfg.get("escalate", {}).get(kw["kind"])) and (
+        con.execute("SELECT 1 FROM incidents WHERE id = ? AND count = ?", (inc_id, n)).fetchone()
+    ):  # repeats reached the threshold: bump once and notify again
+        con.execute(
+            "UPDATE incidents SET severity = 'critical', title = ? || title WHERE id = ?",
+            (f"Перебір паролів ({n} спроб): ", inc_id),
+        )
+        notify(con, cfg, inc_id)
     return inc_id
 
 
@@ -137,6 +145,36 @@ def update_forwards(con, cfg: dict, nat: dict[str, set[str]], now: float) -> lis
                 " ON CONFLICT (router, rule) DO UPDATE SET last_seen = excluded.last_seen",
                 (router, rule, int(now), int(now)),
             )
+    return raised
+
+
+def update_iot_dests(con, cfg: dict, dests: dict[str, set[str]], now: float) -> list[str]:
+    raised = []
+    for router, addrs in dests.items():
+        known = {r["address"] for r in con.execute("SELECT address FROM iot_dests WHERE router = ?", (router,))}
+        new = sorted(addrs - known) if known else []  # first valid read = silent baseline
+        if new:  # one incident per router, repeats within a day just count up (cloud IPs rotate)
+            shown = ", ".join(new[:10]) + (f" … (+{len(new) - 10})" if len(new) > 10 else "")
+            raised.append(
+                _raise(
+                    con,
+                    cfg,
+                    source="mikrotik",
+                    kind="iot_new_destination",
+                    subject=router,
+                    data={"addresses": new},
+                    severity="medium",
+                    title=f"IoT-пристрої пробують вийти на нові зовнішні адреси (роутер "
+                    f"{db.name_of(con, router, cfg['names'])}): {shown}",
+                    window=86400,
+                    now=now,
+                )
+            )
+        con.executemany(
+            "INSERT INTO iot_dests (router, address, first_seen, last_seen) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (router, address) DO UPDATE SET last_seen = excluded.last_seen",
+            [(router, a, int(now), int(now)) for a in addrs | {""}],  # "" = baseline marker
+        )
     return raised
 
 
@@ -316,7 +354,7 @@ def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
             log.exception("%s collector failed", name)
 
     def do_mikrotik():
-        devices, st, arp, nat, ok = mikrotik.collect(cfg)
+        devices, st, arp, nat, ok, iot = mikrotik.collect(cfg)
         static.update(st)
         if ok and devices:
             raised.extend(update_devices(con, cfg, devices, now))
@@ -324,6 +362,7 @@ def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
             log.warning("no MAC data (routers unreachable?), skipped")
         raised.extend(update_arp(con, cfg, arp, static, now))
         raised.extend(update_forwards(con, cfg, nat, now))
+        raised.extend(update_iot_dests(con, cfg, iot, now))
 
     def do_ports():
         found = ports.scan(cfg, static)

@@ -19,6 +19,7 @@
 | `ports` | open-port baseline `(ip, port)` |
 | `arp_watch` | last MAC per watched IP (iot / infra / static leases) |
 | `port_forwards` | enabled dstnat rules per router (baseline for `port_forward`) |
+| `iot_dests` | external addresses in the router's IoT destination list (baseline for `iot_new_destination`) |
 | `watch` | consecutive probe misses and last success per watched IP |
 | `device_info` | Dahua NVR version (`nvr`) and per-channel camera identity/state (`chN`) |
 | `wifi_clients` | Wi-Fi clients per AP and band (Archer); inventory only, no rule uses it yet |
@@ -37,6 +38,13 @@ Acked incidents never absorb new events.
 State rules (`neighbor_extra_mac`, `device_gone`, `camera_disconnected`) are the exception: they describe a current condition, so they
 fire from the first pass and repeat once per window while it lasts.
 `netsec import-legacy` seeds baselines from an older monitor's text files.
+
+**IoT destinations** — netmon only reads the `mikrotik.iot_dst_list` address list; the router must have a rule
+that fills it, e.g. (placeholders):
+
+```
+/ip firewall filter add chain=forward src-address-list=CAMERAS dst-address-list=!LAN-NETS connection-state=new action=add-dst-to-address-list address-list=IOT-DST address-list-timeout=1d comment=netmon place-before=<the cameras drop rule>
+```
 
 ## Processes
 

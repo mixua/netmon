@@ -22,7 +22,7 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 |---|---|---|
 | `new_device` | MikroTik DHCP leases + ARP | a never-seen, globally-administered MAC appears in the home subnet |
 | `new_port` | nmap `-F` (or an existing gnmap file) | a known host opens a port not seen before |
-| `router_login_failure` | router syslog | `login failure` |
+| `router_login_failure` | router syslog | `login failure`; critical after `escalate.router_login_failure` repeats |
 | `port_scan` | router syslog | `PORTSCAN` / `port scan` |
 | `router_login` | router syslog | a non-service user logs in to a router |
 | `rogue_dhcp` | router syslog | RouterOS finds an unknown DHCP server |
@@ -30,6 +30,7 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 | `new_device` (syslog) | router syslog | a home DHCP server hands a lease to an unknown MAC (merges with the collector) |
 | `arp_change` | MikroTik ARP | an IoT/infra/static-lease IP changes MAC |
 | `port_forward` | MikroTik NAT | a new enabled dstnat rule (high when UPnP) |
+| `iot_new_destination` | MikroTik address list | a new external address appears in the `iot_dst_list` the router fills from IoT traffic |
 | `device_gone` / `device_back` | `netsec probe` | a watched TCP port fails `watch_misses` times / answers again |
 | `device_swapped` / `camera_moved` | Dahua NVR JSON-RPC (read-only) | a channel's camera serial/MAC or address changes |
 | `firmware_changed` | Dahua NVR JSON-RPC (read-only) | NVR firmware version changes |

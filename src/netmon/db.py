@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS arp_watch (ip TEXT PRIMARY KEY, mac TEXT, last_seen I
 CREATE TABLE IF NOT EXISTS port_forwards (
   router TEXT, rule TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (router, rule)
 );
+CREATE TABLE IF NOT EXISTS iot_dests (
+  router TEXT, address TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (router, address)
+);
 CREATE TABLE IF NOT EXISTS watch (ip TEXT PRIMARY KEY, misses INTEGER NOT NULL, last_ok INTEGER);
 CREATE TABLE IF NOT EXISTS device_info (ip TEXT PRIMARY KEY, info TEXT NOT NULL, last_seen INTEGER);
 CREATE TABLE IF NOT EXISTS wifi_clients (
