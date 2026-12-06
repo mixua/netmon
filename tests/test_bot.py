@@ -232,3 +232,17 @@ def test_every_command_is_documented_and_answers(monkeypatch):
     said.clear()
     bot._command(con, cfg, {"message_id": 1, "text": "/undocumented"})
     assert not said
+
+
+def test_bare_incident_number_shows_it(monkeypatch):
+    from netmon import bot, config, db
+
+    con = db.connect(":memory:")
+    old, _ = db.record(con, source="t", kind="a", subject="s", data={}, severity="low", title="old", window=1, now=1.0)
+    new, _ = db.record(con, source="t", kind="b", subject="s", data={}, severity="low", title="new", window=1, now=2.0)
+    assert bot.find_id(con, old.lower()) == old and bot.find_id(con, old[3:]) == old
+    assert bot.find_id(con, str(int(new[-3:]))) == new and bot.find_id(con, "hello") is None
+    said = []
+    monkeypatch.setattr(bot, "_say", lambda cfg, text, mid=None: said.append(text))
+    bot._command(con, {**config.DEFAULTS}, {"message_id": 1, "text": old[3:]})
+    assert said and old in said[0]

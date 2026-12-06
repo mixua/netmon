@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import time
 
 import httpx
@@ -28,6 +29,8 @@ def help_text(cfg: dict) -> str:
     cmds = "\n".join(f"/{c} {d}" if c in NEEDS_ID else f"/{c} — {d}" for c, d in COMMANDS.items())
     return (
         f"Команди:\n{cmds}\n\n"
+        "Номер інциденту можна писати коротко: NS-1206-007, 1206-007 або 7 (найсвіжіший з таким номером).\n"
+        "Просто номер без команди = /show.\n"
         "Відповідь на алерт: ID можна не писати («ack», «розслідуй», «/show»).\n\n"
         "Кнопки під алертом:\n✅ Мій — це мій пристрій, закрити\n👤 Гість — гість, закрити\n"
         "🔎 Розслідувати — запустити AI-розслідування\n\n"
@@ -141,10 +144,27 @@ def _callback(con, cfg: dict, cb: dict) -> None:
     _say(cfg, f"{inc_id}: {'мій пристрій' if act == 'mine' else 'гість'}, закрито.", mid)
 
 
+def find_id(con, text: str) -> str | None:
+    """'NS-1206-007', '1206-007' or '7' (latest with that number) -> existing incident ID."""
+    t = text.strip().upper().removeprefix("NS-")
+    if re.fullmatch(r"\d{4}-\d{1,3}", t):
+        mmdd, n = t.split("-")
+        row = con.execute("SELECT id FROM incidents WHERE id = ?", (f"NS-{mmdd}-{int(n):03d}",)).fetchone()
+    elif re.fullmatch(r"\d{1,3}", t):
+        row = con.execute(
+            "SELECT id FROM incidents WHERE id LIKE ? ORDER BY created DESC LIMIT 1", (f"NS-____-{int(t):03d}",)
+        ).fetchone()
+    else:
+        return None
+    return row[0] if row else None
+
+
 def _command(con, cfg: dict, m: dict) -> None:
     words = (m.get("text") or "").split()
     if not words:
         return
+    if len(words) == 1 and (bare := find_id(con, words[0])):  # just an incident number = /show
+        words = ["show", bare]
     cmd = words[0].lower().lstrip("/").split("@")[0]
     cmd = ALIASES.get(cmd, cmd)
     mid = m["message_id"]
@@ -156,7 +176,7 @@ def _command(con, cfg: dict, m: dict) -> None:
         return _say(cfg, _list(con), mid)
     if cmd == "help":
         return _say(cfg, help_text(cfg), mid)
-    inc_id = words[1].upper() if len(words) > 1 else None
+    inc_id = (find_id(con, words[1]) or words[1].upper()) if len(words) > 1 else None
     if not inc_id and (rep := (m.get("reply_to_message") or {}).get("message_id")):
         row = con.execute("SELECT incident_id FROM tg_messages WHERE message_id = ?", (rep,)).fetchone()
         inc_id = row[0] if row else None
