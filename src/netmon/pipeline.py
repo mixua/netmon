@@ -200,35 +200,51 @@ def probe_once(con, cfg: dict, now: float | None = None) -> list[str]:
     return update_watch(con, cfg, probe.check(cfg), time.time() if now is None else now)
 
 
-def update_device_info(con, cfg: dict, infos: dict[str, dict], now: float) -> list[str]:
+def update_nvr(con, cfg: dict, data: dict, now: float) -> list[str]:
     raised = []
-    for ip, info in infos.items():
-        row = con.execute("SELECT info FROM device_info WHERE ip = ?", (ip,)).fetchone()
-        old = json.loads(row["info"]) if row else info  # first sighting: silent
-        for kind, keys, sev, what in (
-            ("device_swapped", ("serialNumber", "deviceType"), "high", "Замінено пристрій"),
-            ("firmware_changed", ("version",), "medium", "Змінилась прошивка"),
-        ):
-            if any(old.get(k) != info.get(k) for k in keys):
-                raised.append(
-                    _raise(
-                        con,
-                        cfg,
-                        source="dahua",
-                        kind=kind,
-                        subject=ip,
-                        data={"old": {k: old.get(k) for k in keys}, "new": {k: info.get(k) for k in keys}},
-                        severity=sev,
-                        title=f"{what}: {db.name_of(con, ip, cfg['names'])}",
-                        window=86400,
-                        now=now,
-                    )
-                )
+
+    def load(key):
+        row = con.execute("SELECT info FROM device_info WHERE ip = ?", (key,)).fetchone()
+        return json.loads(row["info"]) if row else None
+
+    def store(key, info):
         con.execute(
             "INSERT INTO device_info (ip, info, last_seen) VALUES (?, ?, ?)"
             " ON CONFLICT (ip) DO UPDATE SET info = excluded.info, last_seen = excluded.last_seen",
-            (ip, json.dumps(info), int(now)),
+            (key, json.dumps(info), int(now)),
         )
+
+    def raise_(kind, sev, subject, title, data=None, window=86400):
+        raised.append(
+            _raise(con, cfg, source="dahua", kind=kind, subject=subject, data=data or {},
+                   severity=sev, title=title, window=window, now=now)
+        )  # fmt: skip
+
+    if nvr := data.get("nvr"):
+        old = load("nvr")
+        if old and old.get("version") != nvr["version"]:
+            title = f"Змінилась прошивка NVR: {old.get('version')} → {nvr['version']}"
+            raise_("firmware_changed", "medium", "nvr", title, {"old": old.get("version"), "new": nvr["version"]})
+        store("nvr", nvr)
+    for n, ch in sorted(data.get("channels", {}).items()):
+        sub, old = f"ch{n}", load(f"ch{n}")
+        keys = ("serial", "mac", "type", "address")
+        if old and (old.get("serial"), old.get("mac")) != (ch["serial"], ch["mac"]):
+            title = f"Замінено камеру на каналі {n} ({ch['address']}): серійний {old.get('serial')}→{ch['serial']}"
+            raise_("device_swapped", "high", sub, title,
+                   {"old": {k: old.get(k) for k in keys}, "new": {k: ch[k] for k in keys}})  # fmt: skip
+        elif old and old.get("address") != ch["address"]:
+            title = f"Камера на каналі {n} змінила адресу: {old.get('address')} → {ch['address']}"
+            raise_("camera_moved", "medium", sub, title, {"old": old.get("address"), "new": ch["address"]})
+        if ch["state"] != "Connected":  # state rule: fires on first sighting too
+            cam = db.name_of(con, ch["address"], cfg["names"])
+            title = f"Камера на каналі {n} — {cam} — відключена від NVR: {ch['state']}"
+            raise_("camera_disconnected", "high", sub, title, {"state": ch["state"]}, 3600)
+        elif old and old.get("state") != "Connected":
+            cam = db.name_of(con, ch["address"], cfg["names"])
+            title = f"Камера на каналі {n} — {cam} — знову підключена до NVR"
+            raise_("camera_reconnected", "low", sub, title, {"state": ch["state"]}, 3600)
+        store(sub, ch)
     return raised
 
 
@@ -319,7 +335,7 @@ def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
     if cfg["mikrotik"]["routers"]:
         run("mikrotik", do_mikrotik)
     run("ports", do_ports)
-    run("dahua", lambda: raised.extend(update_device_info(con, cfg, dahua.collect(cfg), now)))
+    run("dahua", lambda: raised.extend(update_nvr(con, cfg, dahua.collect(cfg), now)))
     run("archer", lambda: update_wifi(con, archer.collect(cfg), now))
     run("airos", lambda: raised.extend(update_radio_macs(con, cfg, airos.collect(cfg), now)))
     log.info("collect done: %d incident(s) touched", len(raised))

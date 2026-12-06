@@ -6,7 +6,7 @@
  nmap    ──>│ ports (nmap -F, or a gnmap file)   │──> events ──> rules/dedup ──> incidents ──> notifiers
  syslog  ──>│ syslog (UDP, or tail a log file)   │      (SQLite)                 NS-MMDD-NNN   log / Telegram
   probe   ──>│ probe (TCP connect to `watch`)     │
-  Dahua   ──>│ dahua (2 read-only CGI GETs)       │
+  Dahua   ──>│ dahua (NVR JSON-RPC, read-only)   │
   airOS   ──>│ airos (web session, brmacs.cgi)    │
             └────────────────────────────────────┘
 ```
@@ -20,7 +20,7 @@
 | `arp_watch` | last MAC per watched IP (iot / infra / static leases) |
 | `port_forwards` | enabled dstnat rules per router (baseline for `port_forward`) |
 | `watch` | consecutive probe misses and last success per watched IP |
-| `device_info` | last Dahua identity (serial, type, version) per IP |
+| `device_info` | Dahua NVR version (`nvr`) and per-channel camera identity/state (`chN`) |
 | `wifi_clients` | Wi-Fi clients per AP and band (Archer); inventory only, no rule uses it yet |
 | `radio_macs` | MACs seen in each airOS radio's bridge table |
 | `events` | every raw observation that matched a rule, JSON payload, linked to an incident |
@@ -34,7 +34,7 @@ into it (`count += 1`, no new notification). Windows: syslog rules 1 h, `new_por
 Acked incidents never absorb new events.
 
 **Baselines** — the first pass of a collector against an empty table records what it sees without alerting.
-State rules (`neighbor_extra_mac`, `device_gone`) are the exception: they describe a current condition, so they
+State rules (`neighbor_extra_mac`, `device_gone`, `camera_disconnected`) are the exception: they describe a current condition, so they
 fire from the first pass and repeat once per window while it lasts.
 `netsec import-legacy` seeds baselines from an older monitor's text files.
 

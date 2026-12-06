@@ -34,9 +34,8 @@ watch_misses: 2                       # consecutive failed probes before device_
 archer:
   hosts: []             # TP-Link Archer C80 APs (password in NETMON_ARCHER_PASSWORD)
 
-dahua:                                # NETMON_DAHUA_USER / NETMON_DAHUA_PASSWORD
-  hosts: [192.0.2.60]
-  auth: digest                        # digest | basic
+dahua:                                # NETMON_DAHUA_NVR_USER / NETMON_DAHUA_NVR_PASSWORD
+  nvr: 192.0.2.13                     # NVR JSON-RPC API; cameras are never contacted
 
 airos:                                # NETMON_AIROS_USER / NETMON_AIROS_PASSWORD
   radios:

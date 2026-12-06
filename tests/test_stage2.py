@@ -1,3 +1,6 @@
+import hashlib
+import json
+
 import httpx
 import pytest
 from test_netmon import FX, T0
@@ -12,7 +15,7 @@ CFG = {
     "zones": {"iot": ["192.0.2.20"], "infra": ["192.0.2.2"]},
     "watch": {"192.0.2.30": 80},
     "airos": {"radios": [{"ip": "192.0.2.40", "name": "ptp", "neighbor_port": "ath0", "max_macs": 1}]},
-    "dahua": {"hosts": ["192.0.2.60", "192.0.2.61"], "auth": "digest"},
+    "dahua": {"nvr": "192.0.2.13"},
 }
 MAC = "00:00:5E:00:53:0A"
 
@@ -112,36 +115,116 @@ def test_probe_gone_back(con, monkeypatch):
     ]
 
 
-def dahua_transport(serial="SN1", dtype="IPC", ver="2.8", status=200, seen=None):
+def _md5u(s):
+    return hashlib.md5(s.encode()).hexdigest().upper()
+
+
+def nvr_transport(serial="SN1", ver="2.8", state="Connected", accept=True, seen=None):
+    expect = _md5u("u:RND:" + _md5u("u:REALM:hunter2"))
+
     def handler(req):
+        b = json.loads(req.content)
         if seen is not None:
-            seen.append(str(req.url))
-        if status != 200:
-            return httpx.Response(status)
-        body = (
-            f"serialNumber={serial}\ndeviceType={dtype}\n"
-            if "getSystemInfo" in req.url.query.decode()
-            else f"version={ver}\n"
-        )
-        return httpx.Response(200, text=body)
+            seen.append(b)
+        m = b["method"]
+        if m == "global.login" and b["params"]["password"] == "":
+            return httpx.Response(
+                200,
+                json={
+                    "result": False,
+                    "params": {"random": "RND", "realm": "REALM", "encryption": "Default"},
+                    "session": "S1",
+                },
+            )
+        if m == "global.login":
+            assert b["params"]["password"] == expect and b["session"] == "S1"
+            return httpx.Response(
+                200, json={"result": accept, "session": "S2", **({} if accept else {"error": {"code": 268632085}})}
+            )
+        assert b["session"] == "S2"
+        params = {
+            "magicBox.getSoftwareVersion": {"version": {"Version": ver}},
+            "LogicDeviceManager.getCameraAll": {
+                "camera": [
+                    {
+                        "UniqueChannel": 0,
+                        "Channel": 0,
+                        "Enable": True,
+                        "DeviceInfo": {
+                            "Address": "192.0.2.61",
+                            "SerialNo": serial,
+                            "DeviceType": "IPC",
+                            "Mac": "00:00:5e:00:53:61",
+                            "Enable": True,
+                        },
+                    },
+                    {
+                        "UniqueChannel": 1,
+                        "Channel": 0,
+                        "Enable": True,
+                        "DeviceInfo": {
+                            "Address": "192.0.2.62",
+                            "SerialNo": "SN9",
+                            "DeviceType": "IPC",
+                            "Mac": "00:00:5e:00:53:62",
+                            "Enable": True,
+                        },
+                    },
+                    {
+                        "UniqueChannel": 2,
+                        "Channel": 0,
+                        "Enable": False,
+                        "DeviceInfo": {"Address": "0.0.0.0", "Enable": False},
+                    },
+                ]
+            },
+            "LogicDeviceManager.getCameraState": {
+                "states": [{"channel": 0, "connectionState": state}, {"channel": 1, "connectionState": "Empty"}]
+            },
+        }.get(m, {})
+        return httpx.Response(200, json={"result": True, "params": params, "session": "S2"})
 
     return httpx.MockTransport(handler)
 
 
-def test_dahua(con, monkeypatch):
-    monkeypatch.setenv("NETMON_DAHUA_USER", "u")
-    monkeypatch.setenv("NETMON_DAHUA_PASSWORD", "p")
+def test_dahua_collect(monkeypatch):
+    monkeypatch.setenv("NETMON_DAHUA_NVR_USER", "u")
+    monkeypatch.setenv("NETMON_DAHUA_NVR_PASSWORD", "hunter2")
     seen = []
-    info = dahua.collect(CFG, dahua_transport(seen=seen))
-    assert info["192.0.2.60"] == {"serialNumber": "SN1", "deviceType": "IPC", "version": "2.8"}
-    assert len(seen) == 4 and all("magicBox.cgi" in u for u in seen)
-    assert pipeline.update_device_info(con, CFG, info, T0) == []
-    new = dahua.collect(CFG, dahua_transport(serial="SN2", ver="2.9"))
-    assert len(pipeline.update_device_info(con, CFG, new, T0 + 1)) == 4  # swapped + firmware, two hosts
-    assert {r["rule"] for r in con.execute("SELECT rule FROM incidents")} == {"device_swapped", "firmware_changed"}
-    seen.clear()
-    assert dahua.collect(CFG, dahua_transport(status=401, seen=seen)) == {}
-    assert len(seen) == 1  # stopped after the first 401
+    data = dahua.collect(CFG, nvr_transport(seen=seen))
+    assert data["nvr"] == {"version": "2.8"} and sorted(data["channels"]) == [0, 1]
+    assert data["channels"][0] == {
+        "address": "192.0.2.61", "serial": "SN1", "type": "IPC", "mac": "00:00:5E:00:53:61", "state": "Connected"
+    }  # fmt: skip
+    assert [b["id"] for b in seen] == list(range(1, len(seen) + 1)) and seen[-1]["method"] == "global.logout"
+    assert "hunter2" not in json.dumps(data) and "S2" not in json.dumps(data)
+
+
+def test_dahua_login_rejected(monkeypatch):
+    monkeypatch.setenv("NETMON_DAHUA_NVR_USER", "u")
+    monkeypatch.setenv("NETMON_DAHUA_NVR_PASSWORD", "hunter2")
+    seen = []
+    assert dahua.collect(CFG, nvr_transport(accept=False, seen=seen)) == {}
+    assert len(seen) == 2
+
+
+def test_update_nvr(con, monkeypatch):
+    monkeypatch.setenv("NETMON_DAHUA_NVR_USER", "u")
+    monkeypatch.setenv("NETMON_DAHUA_NVR_PASSWORD", "hunter2")
+    first = pipeline.update_nvr(con, CFG, dahua.collect(CFG, nvr_transport()), T0)
+    assert len(first) == 1  # only ch1 (Empty) is disconnected
+    assert con.execute("SELECT rule FROM incidents").fetchone()[0] == "camera_disconnected"
+    assert pipeline.update_nvr(con, CFG, dahua.collect(CFG, nvr_transport(state="Empty")), T0 + 1)  # ch0 drops
+    back = pipeline.update_nvr(con, CFG, dahua.collect(CFG, nvr_transport()), T0 + 2)
+    assert {r["rule"] for r in con.execute("SELECT rule FROM incidents")} == {
+        "camera_disconnected",
+        "camera_reconnected",
+    }
+    assert len(back) == 2  # ch1 still disconnected + ch0 reconnected
+    new = dahua.collect(CFG, nvr_transport(serial="SN2", ver="2.9"))
+    pipeline.update_nvr(con, CFG, new, T0 + 3)
+    rules = {r["rule"] for r in con.execute("SELECT rule FROM incidents")}
+    assert {"device_swapped", "firmware_changed"} <= rules
 
 
 def test_airos_parse():

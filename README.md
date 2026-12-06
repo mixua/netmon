@@ -31,7 +31,9 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 | `arp_change` | MikroTik ARP | an IoT/infra/static-lease IP changes MAC |
 | `port_forward` | MikroTik NAT | a new enabled dstnat rule (high when UPnP) |
 | `device_gone` / `device_back` | `netsec probe` | a watched TCP port fails `watch_misses` times / answers again |
-| `device_swapped` / `firmware_changed` | Dahua CGI (read-only) | serial/type or firmware version changes |
+| `device_swapped` / `camera_moved` | Dahua NVR JSON-RPC (read-only) | a channel's camera serial/MAC or address changes |
+| `firmware_changed` | Dahua NVR JSON-RPC (read-only) | NVR firmware version changes |
+| `camera_disconnected` / `camera_reconnected` | Dahua NVR JSON-RPC (read-only) | a camera channel is not connected to the NVR / is back |
 | Wi-Fi inventory | TP-Link Archer C80 (read-only) | which AP/band each client uses (`netsec devices`) |
 | `neighbor_extra_mac` / `neighbor_new_mac` | airOS bridge MAC table | more MACs than allowed, or a new one, behind a radio bridge |
 
