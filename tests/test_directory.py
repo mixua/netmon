@@ -71,3 +71,22 @@ def test_redact_and_mcp(cfg):
     con = db.connect(":memory:")
     con.execute("INSERT INTO devices VALUES (?, '192.0.2.50', 'x', 1, 1, 'mikrotik')", (MAC,))
     assert mcp.call(con, cfg, "list_devices", {})[0]["subscriber"] == "абонент Ivanov"
+
+
+def test_ip_label_needs_matching_mac(tmp_path):
+    from netmon import db, pipeline
+
+    p = tmp_path / "dir2.json"
+    p.write_text(
+        json.dumps(
+            {
+                "generated": 2**40,
+                "entries": [{"mac": "00:00:5E:00:53:10", "ip": "192.0.2.50", "name": "Petrenko", "active": True}],
+            }
+        )
+    )
+    cfg = {**config.DEFAULTS, "directory": {"file": str(p), "max_age": 86400}}
+    con = db.connect(":memory:")
+    assert pipeline._names(con, cfg)["192.0.2.50"] == "абонент Petrenko"  # nothing seen on the IP yet
+    con.execute("INSERT INTO devices VALUES ('00:00:5E:00:53:99', '192.0.2.50', '', 1, 1, 'mikrotik')")
+    assert "192.0.2.50" not in pipeline._names(con, cfg)  # the IP now belongs to another device
