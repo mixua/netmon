@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, db, pipeline
+from . import ai, config, db, pipeline
 
 
 def _t(ts: int | None) -> str:
@@ -28,9 +28,20 @@ def cmd_show(con, a, cfg):
         f"{r['id']}  {r['title']}\nrule={r['rule']} key={r['key']} severity={r['severity']} "
         f"status={r['status']} count={r['count']}\ncreated={_t(r['created'])} last_seen={_t(r['last_seen'])}"
     )
+    if r["ai_risk"] is not None:
+        print(f"ai: risk {r['ai_risk']}/5  {r['ai_summary']}\n    next: {r['ai_next']}  (${r['ai_cost']:.4f})")
     print("events:")
     for e in con.execute("SELECT * FROM events WHERE incident_id = ? ORDER BY ts", (r["id"],)):
         print(f"  {_t(e['ts'])}  {e['source']}/{e['kind']}  {e['subject']}  {e['data']}")
+
+
+def cmd_ai_usage(con, a, cfg):
+    now, b = time.time(), cfg["ai"]["budget"]
+    print(
+        f"today ${ai.spent(con, ai.start_of(now, False)):.4f} / ${b['day']:g}  "
+        f"month ${ai.spent(con, ai.start_of(now, True)):.4f} / ${b['month']:g}  "
+        f"left ${max(ai.budget_left(con, cfg, now), 0):.4f}"
+    )
 
 
 def cmd_ack(con, a, cfg):
@@ -97,6 +108,7 @@ def main(argv=None):
         s = sub.add_parser(name)
         s.add_argument("id")
         s.set_defaults(fn=fn)
+    sub.add_parser("ai-usage", help="AI spend vs budget").set_defaults(fn=cmd_ai_usage)
     sub.add_parser("devices").set_defaults(fn=cmd_devices)
     sub.add_parser("collect", help="one collector pass (timer)").set_defaults(fn=cmd_collect)
     sub.add_parser("probe", help="reachability probe of watched devices (timer)").set_defaults(fn=cmd_probe)

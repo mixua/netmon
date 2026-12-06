@@ -9,20 +9,17 @@ import time
 
 import httpx
 
-from . import config, db
+from . import ai, config, db
 from .collectors import airos, archer, dahua, mikrotik, ports, probe, syslog
 
 log = logging.getLogger("netmon")
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 
 
-def notify(con, cfg: dict, inc_id: str) -> None:
-    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    n = cfg["notify"]
-    text = f"{n.get('prefix', '')}{inc['id']} [{inc['severity']}] {inc['title']}"
-    if n["mode"] == "telegram":
+def _send(cfg: dict, text: str, what: str) -> bool:
+    if cfg["notify"]["mode"] == "telegram":
         token = os.environ.get("NETMON_TELEGRAM_TOKEN")
-        chat = os.environ.get("NETMON_TELEGRAM_CHAT_ID") or n["telegram_chat_id"]
+        chat = os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
         try:
             httpx.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
@@ -30,10 +27,25 @@ def notify(con, cfg: dict, inc_id: str) -> None:
                 timeout=15,
             ).raise_for_status()
         except httpx.HTTPError as e:
-            log.error("notify %s failed: %s", inc_id, type(e).__name__)  # no URL: it carries the token
-            return
+            log.error("notify %s failed: %s", what, type(e).__name__)  # no URL: it carries the token
+            return False
     log.warning("ALERT %s", text)
-    con.execute("UPDATE incidents SET notified = 1 WHERE id = ?", (inc_id,))
+    return True
+
+
+def notify(con, cfg: dict, inc_id: str) -> None:
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    if not inc["notified"] and inc["ai_risk"] is None and ai.enabled(cfg):  # first alert only, not escalations
+        try:
+            ai.triage(con, cfg, inc_id, notice=lambda t: _send(cfg, t, "ai"))
+        except Exception:  # AI must never block an alert
+            log.exception("ai triage %s crashed", inc_id)
+        inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    text = f"{cfg['notify'].get('prefix', '')}{inc['id']} [{inc['severity']}] {inc['title']}"
+    if inc["ai_risk"] is not None:
+        text += f"\n🤖 Ризик {inc['ai_risk']}/5: {inc['ai_summary']}\n➡️ {inc['ai_next']}\n💲${inc['ai_cost']:.4f}"
+    if _send(cfg, text, inc_id):
+        con.execute("UPDATE incidents SET notified = 1 WHERE id = ?", (inc_id,))
 
 
 def _raise(con, cfg, **kw) -> str:

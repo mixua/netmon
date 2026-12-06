@@ -40,7 +40,12 @@ CREATE TABLE IF NOT EXISTS wifi_clients (
 CREATE TABLE IF NOT EXISTS radio_macs (
   radio TEXT, mac TEXT, port TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (radio, mac)
 );
+CREATE TABLE IF NOT EXISTS ai_usage (
+  id INTEGER PRIMARY KEY, ts INTEGER, purpose TEXT, incident_id TEXT, model TEXT, cost REAL
+);
+CREATE TABLE IF NOT EXISTS ai_state (key TEXT PRIMARY KEY, value TEXT);
 """
+AI_COLUMNS = {"ai_risk": "INTEGER", "ai_summary": "TEXT", "ai_next": "TEXT", "ai_cost": "REAL"}
 
 SEVERITIES = ("low", "medium", "high", "critical")
 
@@ -52,6 +57,10 @@ def connect(path: str | Path) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    have = {r["name"] for r in con.execute("PRAGMA table_info(incidents)")}
+    for col, typ in AI_COLUMNS.items():  # migrate DBs created before the AI layer
+        if col not in have:
+            con.execute(f"ALTER TABLE incidents ADD COLUMN {col} {typ}")
     return con
 
 

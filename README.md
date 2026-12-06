@@ -49,6 +49,7 @@ are merged into one incident (`count` goes up, one notification).
 netsec list [-a]          # open (or all) incidents
 netsec show NS-1205-003   # incident with its events
 netsec ack NS-1205-003
+netsec ai-usage           # AI spend today / this month / budget left
 netsec devices
 netsec collect            # one collector pass (run from a timer)
 netsec probe              # reachability probe of `watch` (timer, every 5 min)
@@ -79,6 +80,19 @@ pre-commit install   # gitleaks + a rule that blocks private IPs and MAC address
 Test fixtures use documentation ranges only: IPs from RFC 5737 (`192.0.2.0/24`, `198.51.100.0/24`,
 `203.0.113.0/24`) and MACs `xx:00:5E:00:53:xx` (RFC 7042). Anything else that looks like a private address or a
 MAC is rejected by `.gitleaks.toml`.
+
+## AI layer (stage 3)
+
+Optional and off by default (`ai.enabled`, key in `NETMON_OPENROUTER_KEY`). A new incident is triaged by a cheap
+model before it is notified: risk 1-5, a short Ukrainian summary and one next step are stored on the incident and
+added to the alert. The core never depends on it: no key, no budget, a timeout or a bad reply just means the
+plain alert goes out.
+
+- OpenRouter, zero-data-retention providers only; names in `ai.redact` become `сусід-N` and full MACs are cut to
+  the vendor prefix before anything is sent.
+- Budget `ai.budget` (month / day / per investigation), tracked from OpenRouter `usage`; on the cap AI switches
+  off and one notice is sent per day. Check with `netsec ai-usage`.
+- Prompts live in [skills/](skills/) (`skills/<name>/SKILL.md`); only `triage` exists so far.
 
 ## AI review in CI
 

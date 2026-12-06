@@ -1,0 +1,162 @@
+"""AI layer: OpenRouter client, budget guard, pseudonymisation, incident triage. Never required by the core."""
+
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+
+import httpx
+
+from . import config
+
+log = logging.getLogger("netmon")
+API = "https://openrouter.ai/api/v1/chat/completions"
+_MAC_ANY = re.compile(r"\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b")
+_IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+SKILLS = Path(os.environ.get("NETMON_SKILLS") or Path(__file__).parents[2] / "skills")
+
+
+class AIError(Exception):
+    """Any AI failure; the core carries on without AI. `notice` is a one-off budget message for the caller."""
+
+    notice: str | None = None
+
+
+def enabled(cfg: dict) -> bool:
+    return bool(cfg["ai"]["enabled"] and os.environ.get("NETMON_OPENROUTER_KEY"))
+
+
+def chat(cfg: dict, model: str, system: str, user: str, max_tokens: int = 1500, transport=None) -> tuple[str, float]:
+    key = os.environ.get("NETMON_OPENROUTER_KEY")
+    if not key:
+        raise AIError("no key")
+    body = {
+        "model": model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "reasoning": {"effort": "low", "exclude": True},
+        "provider": {"zdr": True, "data_collection": "deny"},
+        "usage": {"include": True},
+    }
+    try:
+        with httpx.Client(transport=transport, timeout=cfg["ai"]["timeout"]) as c:
+            r = c.post(API, json=body, headers={"Authorization": f"Bearer {key}", "X-Title": "netmon"})
+            r.raise_for_status()
+            resp = r.json()
+        text = resp["choices"][0]["message"].get("content") or ""
+        cost = (resp.get("usage") or {}).get("cost")
+        cost = float(cost) if cost is not None else float(cfg["ai"]["budget"]["investigation"])  # unknown: pessimistic
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
+        raise AIError(f"request failed: {type(e).__name__}") from None  # no URL/body: keep secrets out of logs
+    return text, cost
+
+
+def start_of(now: float, month: bool) -> float:
+    t = time.localtime(now)
+    return time.mktime((t.tm_year, t.tm_mon, 1 if month else t.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def spent(con, since_ts: float) -> float:
+    return con.execute("SELECT COALESCE(SUM(cost), 0) FROM ai_usage WHERE ts >= ?", (since_ts,)).fetchone()[0]
+
+
+def _left(con, cfg: dict, now: float) -> tuple[float, float]:
+    b = cfg["ai"]["budget"]
+    return b["month"] - spent(con, start_of(now, True)), b["day"] - spent(con, start_of(now, False))
+
+
+def budget_left(con, cfg: dict, now: float) -> float:
+    return min(_left(con, cfg, now))
+
+
+def record_usage(con, purpose: str, incident_id: str | None, model: str, cost: float, now: float) -> None:
+    con.execute(
+        "INSERT INTO ai_usage (ts, purpose, incident_id, model, cost) VALUES (?, ?, ?, ?, ?)",
+        (int(now), purpose, incident_id, model, cost),
+    )
+
+
+def check_budget(con, cfg: dict, now: float) -> None:
+    month, day = _left(con, cfg, now)
+    if min(month, day) > 0:
+        return
+    e = AIError("budget")
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    row = con.execute("SELECT value FROM ai_state WHERE key = 'budget_notice'").fetchone()
+    if not row or row["value"] != today:  # one notice per day
+        con.execute("INSERT OR REPLACE INTO ai_state (key, value) VALUES ('budget_notice', ?)", (today,))
+        until, limit = (
+            ("кінця дня", cfg["ai"]["budget"]["day"]) if day <= 0 else ("кінця місяця", cfg["ai"]["budget"]["month"])
+        )
+        e.notice = f"AI вимкнено до {until}: вичерпано бюджет ${limit:g}. Працює лише детермінований режим."
+    raise e
+
+
+def redact(cfg: dict, text: str) -> str:
+    names = cfg["ai"]["redact"]
+    for i, n in sorted(enumerate(names, 1), key=lambda p: -len(p[1])):
+        text = re.sub(re.escape(n), f"сусід-{i}", text, flags=re.I)
+    return _MAC_ANY.sub(lambda m: m.group(0)[:8] + ":xx:xx:xx", text)
+
+
+def load_skill(name: str) -> str:
+    text = (SKILLS / name / "SKILL.md").read_text()
+    return text.split("---", 2)[2].strip() if text.startswith("---") else text
+
+
+def _json(text: str) -> dict:
+    m = re.search(r"\{.*\}", text, re.S)
+    try:
+        d = json.loads(m.group(0) if m else text)
+        return {"risk": max(1, min(5, int(d["risk"]))), "summary": str(d["summary"]), "next_step": str(d["next_step"])}
+    except (ValueError, KeyError, TypeError):
+        raise AIError("unparsable reply") from None
+
+
+def _context(con, cfg: dict, inc) -> str:
+    events = [
+        r["data"]
+        for r in con.execute("SELECT data FROM events WHERE incident_id = ? ORDER BY ts DESC LIMIT 5", (inc["id"],))
+    ]
+    subject = inc["key"].split(":", 1)[1]
+    mac, ip = _MAC_ANY.search(subject), _IP.search(subject)
+    dev = None
+    if mac or ip:
+        dev = con.execute(
+            "SELECT mac, ip, name, first_seen, last_seen, source FROM devices WHERE mac = ? OR ip = ?",
+            (mac.group(0).upper() if mac else "", ip.group(0) if ip else ""),
+        ).fetchone()
+    ip = ip.group(0) if ip else (dev["ip"] if dev else None)
+    zone = config.zone_of(cfg, ip) if ip else "unknown"
+    inc_d = {k: inc[k] for k in ("rule", "severity", "title", "count")}
+    return (
+        f"<incident>{json.dumps(inc_d, ensure_ascii=False)}</incident>\n<events>{events}</events>\n"
+        f"<device zone={zone}>{json.dumps(dict(dev) if dev else None, ensure_ascii=False)}</device>"
+    )
+
+
+def triage(con, cfg: dict, inc_id: str, now: float | None = None, transport=None, notice=None) -> dict | None:
+    """Rate an incident and store it; None on any failure. `notice(text)` gets the one-off budget message."""
+    if not enabled(cfg):
+        return None
+    now = time.time() if now is None else now
+    model = cfg["ai"]["models"]["triage"]
+    try:
+        check_budget(con, cfg, now)
+        inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+        text, cost = chat(cfg, model, load_skill("triage"), redact(cfg, _context(con, cfg, inc)), 800, transport)
+        record_usage(con, "triage", inc_id, model, cost, now)  # paid even if the reply is garbage
+        out = _json(text)
+    except AIError as e:
+        log.warning("ai triage %s skipped: %s", inc_id, e)
+        if e.notice and notice:
+            notice(e.notice)
+        return None
+    con.execute(
+        "UPDATE incidents SET ai_risk = ?, ai_summary = ?, ai_next = ?, ai_cost = ? WHERE id = ?",
+        (out["risk"], out["summary"], out["next_step"], cost, inc_id),
+    )
+    return {**out, "cost": cost}

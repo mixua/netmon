@@ -23,6 +23,17 @@ DEFAULTS = {
     "dahua": {"nvr": None},
     "airos": {"radios": []},
     "archer": {"hosts": []},
+    "ai": {
+        "enabled": False,
+        "models": {
+            "triage": "deepseek/deepseek-v4.1-flash",
+            "investigate": "anthropic/claude-sonnet-5.5",
+            "challenge": "deepseek/deepseek-v4-pro",
+        },
+        "budget": {"month": 10.0, "day": 1.0, "investigation": 0.30},
+        "timeout": 25,
+        "redact": [],
+    },
     "notify": {"mode": "log", "telegram_chat_id": None, "prefix": ""},
 }
 
@@ -33,6 +44,8 @@ def load(path: str | None = None) -> dict:
     cfg = {}
     for k, v in DEFAULTS.items():
         cfg[k] = {**v, **(data.get(k) or {})} if isinstance(v, dict) and k != "names" else data.get(k, v)
+    for k in ("models", "budget"):  # partial overrides keep the other defaults
+        cfg["ai"][k] = {**DEFAULTS["ai"][k], **((data.get("ai") or {}).get(k) or {})}
     return cfg
 
 

@@ -25,7 +25,9 @@
 | `wifi_clients` | Wi-Fi clients per AP and band (Archer); inventory only, no rule uses it yet |
 | `radio_macs` | MACs seen in each airOS radio's bridge table |
 | `events` | every raw observation that matched a rule, JSON payload, linked to an incident |
-| `incidents` | `NS-MMDD-NNN`, rule, key (`rule:subject`), severity, status (`open`/`acked`), count |
+| `incidents` | `NS-MMDD-NNN`, rule, key (`rule:subject`), severity, status (`open`/`acked`), count; AI triage in `ai_risk`, `ai_summary`, `ai_next`, `ai_cost` (added by migration on older DBs) |
+| `ai_usage` | every model call: time, purpose, incident, model, cost (budget source) |
+| `ai_state` | tiny key/value (`budget_notice` = day the cap notice was sent) |
 
 **Incident IDs** — `NS-` + local month/day + a three-digit counter. The counter keeps growing for the same
 `MMDD` across years, so IDs never collide.
@@ -45,6 +47,12 @@ that fills it, e.g. (placeholders):
 ```
 /ip firewall filter add chain=forward src-address-list=CAMERAS dst-address-list=!LAN-NETS connection-state=new action=add-dst-to-address-list address-list=IOT-DST address-list-timeout=1d comment=netmon place-before=<the cameras drop rule>
 ```
+
+## AI layer
+
+`ai.py`: OpenRouter client (ZDR, usage cost), budget guard over `ai_usage`, pseudonymisation, triage. `notify`
+triages a new incident first (bounded by `ai.timeout`) and falls back to the plain alert on any failure.
+Prompts are `skills/<name>/SKILL.md` (`NETMON_SKILLS` overrides the folder, the Docker image sets it).
 
 ## Processes
 
@@ -71,5 +79,5 @@ To run next to an existing monitor without disturbing it:
    UPnP/port forwards, device-gone probe, Dahua identity, PtP radio checks. Planned: Wi-Fi AP clients (Archer),
    gateway spoofing, brute force. Original scope: Wi-Fi AP clients, DHCP log, camera/NVR safe probes, PtP radio checks, zones, ARP/gateway spoofing, rogue DHCP,
    device-gone, brute force, UPnP port forwards.
-3. AI layer (OpenRouter, hard budget, triage, investigations), Telegram bot.
+3. AI layer (OpenRouter, hard budget, triage *(done)*, investigations), Telegram bot.
 4. Weekly review, MQTT/Home Assistant sensors, MCP server.

@@ -7,8 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends nmap openssh-cl
  && useradd --uid $UID --gid $GID --home-dir /var/lib/netmon --create-home netmon
 COPY pyproject.toml README.md LICENSE /src/
 COPY src /src/src
+COPY skills /usr/share/netmon/skills
 RUN pip install --no-cache-dir --timeout 120 --retries 10 /src && rm -rf /src
 USER netmon
-ENV NETMON_CONFIG=/etc/netmon/config.yaml
+ENV NETMON_CONFIG=/etc/netmon/config.yaml NETMON_SKILLS=/usr/share/netmon/skills
 ENTRYPOINT ["netsec"]
 CMD ["syslog"]
