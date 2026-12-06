@@ -9,11 +9,19 @@ import time
 
 import httpx
 
-from . import ai, config, db
+from . import ai, config, db, directory
 from .collectors import airos, archer, dahua, mikrotik, ports, probe, syslog
 
 log = logging.getLogger("netmon")
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+
+
+def _names(cfg: dict) -> dict:
+    # inactive entries' IPs may have been reused by home devices: label active ones only
+    return {
+        **{e["ip"]: directory.label(e) for e in directory.load(cfg) if e["ip"] and e.get("active", True)},
+        **cfg["names"],
+    }
 
 
 def _send(cfg: dict, text: str, what: str, markup=None, reply_to: int | None = None, chat: str | None = None):
@@ -85,15 +93,18 @@ def _upsert_device(con, cfg: dict, mac: str, ip: str, name: str, now: float, bas
     )
     if known or baseline:
         return None
+    sub = directory.by_mac(cfg, mac)
     return _raise(
         con,
         cfg,
         source="mikrotik",
         kind="new_device",
         subject=mac,
-        data={"ip": ip, "name": name},
-        severity="medium",
-        title=f"Новий пристрій у мережі: {name} ({ip}) · MAC {mac}",
+        data={"ip": ip, "name": name, **({"subscriber": sub["name"]} if sub else {})},
+        severity="low" if sub and sub.get("active", True) else "medium",
+        title=f"Новий пристрій абонента: {directory.label(sub)} ({ip}) · MAC {mac}"
+        if sub
+        else f"Новий пристрій у мережі: {name} ({ip}) · MAC {mac}",
         window=86400,
         now=now,
     )
@@ -128,7 +139,7 @@ def update_arp(con, cfg: dict, arp: list[tuple[str, str]], static: set[str], now
                     subject=ip,
                     data={"old": row["mac"], "new": mac},
                     severity="high",
-                    title=f"Змінився MAC для {db.name_of(con, ip, cfg['names'])}: {row['mac']} → {mac}",
+                    title=f"Змінився MAC для {db.name_of(con, ip, _names(cfg))}: {row['mac']} → {mac}",
                     window=86400,
                     now=now,
                 )
@@ -189,7 +200,7 @@ def update_iot_dests(con, cfg: dict, dests: dict[str, set[str]], now: float) -> 
                     data={"addresses": new},
                     severity="medium",
                     title=f"IoT-пристрої пробують вийти на нові зовнішні адреси (роутер "
-                    f"{db.name_of(con, router, cfg['names'])}): {shown}",
+                    f"{db.name_of(con, router, _names(cfg))}): {shown}",
                     window=86400,
                     now=now,
                 )
@@ -226,7 +237,7 @@ def update_ports(con, cfg: dict, found: set[tuple[str, int]], now: float) -> lis
                 subject=ip,
                 data={"ports": new},
                 severity="high" if config.zone_of(cfg, ip) == "iot" else "medium",
-                title=f"Новий порт на {db.name_of(con, ip, cfg['names'])}: {' '.join(map(str, new))}",
+                title=f"Новий порт на {db.name_of(con, ip, _names(cfg))}: {' '.join(map(str, new))}",
                 window=6 * 3600,
                 now=now,
             )
@@ -243,11 +254,11 @@ def update_watch(con, cfg: dict, up: dict[str, bool], now: float) -> list[str]:
         if not ok:
             misses += 1
             if misses == limit:
-                title = f"Пристрій недоступний: {db.name_of(con, ip, cfg['names'])}"
+                title = f"Пристрій недоступний: {db.name_of(con, ip, _names(cfg))}"
                 raised.append(_raise(con, cfg, kind="device_gone", severity="high", title=title, **kw))
         else:
             if misses >= limit:
-                title = f"Пристрій знову доступний: {db.name_of(con, ip, cfg['names'])}"
+                title = f"Пристрій знову доступний: {db.name_of(con, ip, _names(cfg))}"
                 raised.append(_raise(con, cfg, kind="device_back", severity="low", title=title, **kw))
             misses = 0
         con.execute(
@@ -299,15 +310,20 @@ def update_nvr(con, cfg: dict, data: dict, now: float) -> list[str]:
             title = f"Камера на каналі {n} змінила адресу: {old.get('address')} → {ch['address']}"
             raise_("camera_moved", "medium", sub, title, {"old": old.get("address"), "new": ch["address"]})
         if ch["state"] != "Connected":  # state rule: fires on first sighting too
-            cam = db.name_of(con, ch["address"], cfg["names"])
+            cam = db.name_of(con, ch["address"], _names(cfg))
             title = f"Камера на каналі {n} — {cam} — відключена від NVR: {ch['state']}"
             raise_("camera_disconnected", "high", sub, title, {"state": ch["state"]}, 3600)
         elif old and old.get("state") != "Connected":
-            cam = db.name_of(con, ch["address"], cfg["names"])
+            cam = db.name_of(con, ch["address"], _names(cfg))
             title = f"Камера на каналі {n} — {cam} — знову підключена до NVR"
             raise_("camera_reconnected", "low", sub, title, {"state": ch["state"]}, 3600)
         store(sub, ch)
     return raised
+
+
+def _sub(cfg: dict, mac: str) -> str:
+    e = directory.by_mac(cfg, mac)
+    return f" ({directory.label(e)})" if e else ""
 
 
 def update_radio_macs(con, cfg: dict, seen: dict[str, list[tuple[str, str]]], now: float) -> list[str]:
@@ -329,7 +345,7 @@ def update_radio_macs(con, cfg: dict, seen: dict[str, list[tuple[str, str]]], no
                         subject=f"{ip}:{m}",
                         data={"mac": m},
                         severity="medium",
-                        title=f"Новий MAC за радіомостом {name}: {m}",
+                        title=f"Новий MAC за радіомостом {name}: {m}{_sub(cfg, m)}",
                         window=86400,
                         now=now,
                     )
@@ -342,9 +358,12 @@ def update_radio_macs(con, cfg: dict, seen: dict[str, list[tuple[str, str]]], no
                     source="airos",
                     kind="neighbor_extra_mac",
                     subject=ip,
-                    data={"macs": on_port},
+                    data={"macs": on_port, "unknown": [m for m in on_port if not directory.by_mac(cfg, m)]}
+                    if directory.load(cfg)
+                    else {"macs": on_port},
                     severity="high",
-                    title=f"Більше {limit} MAC за радіомостом {name}: {len(on_port)}",
+                    title=f"Більше {limit} MAC за радіомостом {name}: {len(on_port)}"
+                    + "".join(f" · {m}{_sub(cfg, m)}" for m in on_port if directory.by_mac(cfg, m)),
                     window=86400,
                     now=now,
                 )
@@ -406,7 +425,7 @@ def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
 
 
 def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) -> str | None:
-    sc, names = cfg["syslog"], cfg["names"]
+    sc, names = cfg["syslog"], _names(cfg)
     if syslog.ignored(msg, sc["ignore"]):
         return None
     router = db.name_of(con, src, names)

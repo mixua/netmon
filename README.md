@@ -126,6 +126,20 @@ claude mcp add --scope user netmon -- ssh <monitor-host> sudo docker exec -i net
 heartbeat) when `mqtt.host` is set. `netsec review` sends a weekly AI summary of the week to Telegram
 (`ai.models.review`, prompt `skills/review`).
 
+## Subscriber directory
+
+Optional (`directory.file`): a JSON list of subscribers (billing system) that netmon only reads and re-reads when the
+file changes. A known subscriber IP inside `home_net` gets zone `neighbors`, alert titles show `абонент <name>`,
+a new device with a directory MAC is `low`, and radio-bridge MAC alerts name the subscriber. Names and addresses are
+pseudonymised (`сусід-N`) before anything goes to AI. The exporter is site-specific and not part of this repo.
+
+```json
+{"generated": 1760000000, "entries": [
+  {"mac": "00:00:5E:00:53:10", "ip": "192.0.2.50", "name": "Ivanov", "address": "Street 1", "active": true}]}
+```
+
+`mac`/`ip` may be empty; MACs are case-insensitive. A file older than `directory.max_age` logs a warning but is used.
+
 ## AI review in CI
 
 Every push/PR, after gitleaks passes, two OpenRouter reviewers read the diff

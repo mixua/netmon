@@ -53,6 +53,10 @@ ai:                                   # optional; key in NETMON_OPENROUTER_KEY
   timeout: 25                         # seconds per model call
   redact: [Neighbour Name]            # private names, sent to models as "сусід-N"
 
+directory:                            # optional subscriber list, JSON written by a private exporter:
+  file: null                          # {"generated": <unix ts>, "entries": [{"mac": "00:00:5E:00:53:10",
+  max_age: 86400                      #   "ip": "192.0.2.50", "name": "Ivanov", "address": "Street 1", "active": true}]}
+
 mqtt:                                 # `netsec ha`: Home Assistant sensors; NETMON_MQTT_USER / NETMON_MQTT_PASSWORD
   host: 192.0.2.4                     # null disables
   port: 1883

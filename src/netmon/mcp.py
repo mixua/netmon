@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import time
 
-from . import ai
+from . import ai, directory
 
 log = logging.getLogger("netmon")
 TS = ("ts", "created", "last_seen", "first_seen")
@@ -91,7 +91,13 @@ def call(con, cfg: dict, name: str, a: dict, now: float | None = None):
             "SELECT * FROM devices WHERE mac LIKE ? OR ip LIKE ? OR name LIKE ? ORDER BY last_seen DESC LIMIT ?",
             (like, like, like, max(1, min(int(a.get("limit", 200)), 1000))),
         )
-        return [{**d, "wifi": wifi.get(d["mac"])} for d in _rows(rows)]
+        out = []
+        for d in _rows(rows):
+            d["wifi"] = wifi.get(d["mac"])
+            if sub := directory.by_mac(cfg, d["mac"]) or directory.by_ip(cfg, d["ip"]):
+                d["subscriber"] = directory.label(sub)
+            out.append(d)
+        return out
     if name == "ai_usage":
         b = cfg["ai"]["budget"]
         return {

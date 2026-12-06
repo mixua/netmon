@@ -1,3 +1,4 @@
+import ipaddress
 import os
 from pathlib import Path
 
@@ -18,6 +19,7 @@ DEFAULTS = {
         "service_users": ["monitor", "api_read"],
         "home_dhcp_servers": ["defconf"],
     },
+    "directory": {"file": None, "max_age": 86400},
     "zones": {"iot": [], "infra": []},
     "watch": {},
     "watch_misses": 2,
@@ -53,4 +55,13 @@ def load(path: str | None = None) -> dict:
 
 
 def zone_of(cfg: dict, ip: str) -> str:
-    return next((z for z in ("iot", "infra") if ip in cfg["zones"][z]), "home")
+    if z := next((z for z in ("iot", "infra") if ip in cfg["zones"][z]), None):
+        return z
+    from . import directory
+
+    try:
+        in_home = ipaddress.ip_address(ip) in ipaddress.ip_network(cfg["home_net"])
+    except (ValueError, TypeError):
+        in_home = False
+    e = directory.by_ip(cfg, ip) if in_home else None
+    return "neighbors" if e and e.get("active", True) else "home"

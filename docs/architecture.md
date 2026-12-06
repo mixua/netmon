@@ -55,7 +55,7 @@ that fills it, e.g. (placeholders):
 `ai.py`: OpenRouter client (ZDR, usage cost), budget guard over `ai_usage`, pseudonymisation, triage. `notify`
 triages a new incident first (bounded by `ai.timeout`) and falls back to the plain alert on any failure.
 `investigate.py`: tool-calling loop (OpenRouter `tools`) over read-only SQL tools, max 6 rounds, capped by
-`ai.budget.investigation`; a second model critiques reports with risk >= 4. `bot.py`: owner-only Telegram bot. `review.py`: weekly summary (`skills/review`). `mqtt.py`: stdlib MQTT publisher + Home Assistant discovery. `mcp.py`: read-only MCP server (own `mode=ro` connection).
+`ai.budget.investigation`; a second model critiques reports with risk >= 4. `bot.py`: owner-only Telegram bot. `review.py`: weekly summary (`skills/review`). `mqtt.py`: stdlib MQTT publisher + Home Assistant discovery. `mcp.py`: read-only MCP server (own `mode=ro` connection). `directory.py`: read-only subscriber JSON (mtime-cached) for zones, alert names, AI redaction.
 Prompts are `skills/<name>/SKILL.md` (`NETMON_SKILLS` overrides the folder, the Docker image sets it).
 
 ## Processes

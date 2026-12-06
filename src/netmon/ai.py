@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config
+from . import config, directory
 
 log = logging.getLogger("netmon")
 API = "https://openrouter.ai/api/v1/chat/completions"
@@ -110,6 +110,7 @@ def check_budget(con, cfg: dict, now: float) -> None:
 
 def redact(cfg: dict, text: str) -> str:
     names = cfg["ai"]["redact"]
+    names = names + [n for n in directory.secrets(cfg) if n.lower() not in {x.lower() for x in names}]
     for i, n in sorted(enumerate(names, 1), key=lambda p: -len(p[1])):
         text = re.sub(re.escape(n), f"сусід-{i}", text, flags=re.I)
     return _MAC_ANY.sub(lambda m: m.group(0)[:8] + ":xx:xx:xx", text)
