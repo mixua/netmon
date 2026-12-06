@@ -55,7 +55,7 @@ that fills it, e.g. (placeholders):
 `ai.py`: OpenRouter client (ZDR, usage cost), budget guard over `ai_usage`, pseudonymisation, triage. `notify`
 triages a new incident first (bounded by `ai.timeout`) and falls back to the plain alert on any failure.
 `investigate.py`: tool-calling loop (OpenRouter `tools`) over read-only SQL tools, max 6 rounds, capped by
-`ai.budget.investigation`; a second model critiques reports with risk >= 4. `bot.py`: owner-only Telegram bot.
+`ai.budget.investigation`; a second model critiques reports with risk >= 4. `bot.py`: owner-only Telegram bot. `review.py`: weekly summary (`skills/review`). `mqtt.py`: stdlib MQTT publisher + Home Assistant discovery. `mcp.py`: read-only MCP server (own `mode=ro` connection).
 Prompts are `skills/<name>/SKILL.md` (`NETMON_SKILLS` overrides the folder, the Docker image sets it).
 
 ## Processes
@@ -64,6 +64,8 @@ Prompts are `skills/<name>/SKILL.md` (`NETMON_SKILLS` overrides the folder, the 
   (hourly). Each collector is isolated: a failure is logged and the next one runs.
 - `netsec probe` — TCP reachability of `watch` devices, every 5 minutes (`netsec-probe.timer`).
 - `netsec syslog` — long-running syslog watcher.
+- `netsec review` — weekly AI review to Telegram (`netsec-review.timer`, Mondays); `netsec ha` — HA sensors over MQTT every 5 minutes (`netsec-ha.timer`).
+- `netsec mcp` — stdio MCP server, started on demand by the client (read-only).
 - `netsec bot` — long-running Telegram bot (buttons, commands, auto-investigation of risk >= 4); the core works without it.
 
 All of them write to the same SQLite file (WAL mode, `BEGIN IMMEDIATE` per event).
@@ -74,6 +76,7 @@ To run next to an existing monitor without disturbing it:
 
 - `ports.gnmap_file` — read the existing scanner's output instead of scanning again (fragile IoT devices may crash
   when scanned twice);
+- `syslog.log_file` — in UDP mode, also append raw datagrams in the legacy line format (cut-over);
 - `syslog.file` — tail the log the existing receiver writes instead of binding the UDP port;
 - `notify.mode: log` — alerts go to the journal only, until a dedicated test chat exists.
 
@@ -85,4 +88,4 @@ To run next to an existing monitor without disturbing it:
    gateway spoofing, brute force. Original scope: Wi-Fi AP clients, DHCP log, camera/NVR safe probes, PtP radio checks, zones, ARP/gateway spoofing, rogue DHCP,
    device-gone, brute force, UPnP port forwards.
 3. AI layer (OpenRouter, hard budget, triage *(done)*, investigations), Telegram bot.
-4. Weekly review, MQTT/Home Assistant sensors, MCP server.
+4. Weekly review, MQTT/Home Assistant sensors, MCP server *(done)*.

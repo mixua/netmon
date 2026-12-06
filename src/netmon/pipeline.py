@@ -465,11 +465,27 @@ def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) 
     )
 
 
+def append_raw(path: str, src: str, msg: str, now: float | None = None) -> None:
+    """Legacy-format raw log line ("YYYY-MM-DD HH:MM:SS <src> <message>"), what syslog.parse_file_line reads."""
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(f"{ts} {src} {' '.join(msg.splitlines())}\n")
+
+
 def run_syslog(con, cfg: dict) -> None:
     sc = cfg["syslog"]
+    raw = sc["log_file"] if not sc["file"] else None  # only when we own the UDP socket
+    failed = False
     stream = syslog.follow(sc["file"]) if sc["file"] else syslog.listen_udp(sc["listen"])
     log.info("syslog watcher on %s", sc["file"] or sc["listen"])
     for src, msg in stream:
+        if raw:
+            try:
+                append_raw(raw, src, msg)
+            except OSError as e:
+                if not failed:
+                    log.error("syslog log_file write failed: %s", type(e).__name__)
+                    failed = True
         try:
             handle_syslog(con, cfg, src, msg)
         except Exception:

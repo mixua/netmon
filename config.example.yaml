@@ -23,6 +23,7 @@ ports:
 syslog:
   listen: 0.0.0.0:5514   # routers send syslog here
   file: null             # shadow mode: tail "<date> <time> <src> <message>" lines from another receiver
+  log_file: null         # UDP mode: also append every datagram here in that format (cut-over from a legacy receiver)
   ignore: ["user monitor"]
   service_users: [monitor, api_read]  # logins by these users are not reported
   home_dhcp_servers: [defconf]        # DHCP servers whose "assigned" lines feed new_device
@@ -47,10 +48,15 @@ airos:                                # NETMON_AIROS_USER / NETMON_AIROS_PASSWOR
 
 ai:                                   # optional; key in NETMON_OPENROUTER_KEY
   enabled: false
-  models: {triage: deepseek/deepseek-v4.1-flash, investigate: anthropic/claude-sonnet-5.5, challenge: deepseek/deepseek-v4-pro}
+  models: {triage: deepseek/deepseek-v4.1-flash, investigate: anthropic/claude-sonnet-5.5, challenge: deepseek/deepseek-v4-pro, review: anthropic/claude-sonnet-5.5}
   budget: {month: 10.0, day: 1.0, investigation: 0.30}   # USD; investigation = cap per investigation
   timeout: 25                         # seconds per model call
   redact: [Neighbour Name]            # private names, sent to models as "сусід-N"
+
+mqtt:                                 # `netsec ha`: Home Assistant sensors; NETMON_MQTT_USER / NETMON_MQTT_PASSWORD
+  host: 192.0.2.4                     # null disables
+  port: 1883
+  discovery_prefix: homeassistant
 
 notify:
   mode: log              # log | telegram (token in NETMON_TELEGRAM_TOKEN); `netsec bot` needs telegram

@@ -54,6 +54,9 @@ netsec devices
 netsec collect            # one collector pass (run from a timer)
 netsec probe              # reachability probe of `watch` (timer, every 5 min)
 netsec syslog             # syslog watcher (UDP, or tail a file in shadow mode)
+netsec ha                 # publish Home Assistant sensors over MQTT (timer, every 5 min)
+netsec review [--days N] [--dry-run]  # weekly AI review to Telegram (timer, Mondays)
+netsec mcp                # read-only MCP server on stdin/stdout
 netsec import-legacy DIR  # import known_macs.txt / known.txt baselines
 ```
 
@@ -106,6 +109,21 @@ destinations, syslog lines), at most 6 rounds and `ai.budget.investigation` USD.
 evidence, risk N/5, what to do) is stored, shown by `netsec show ID` and posted as a reply to the alert. Open
 incidents with triage risk >= 4 are investigated automatically, and a risk >= 4 report gets a second opinion from
 `ai.models.challenge`. The bot and the AI can only read and propose: nothing on the network is ever changed.
+
+### MCP server
+
+`netsec mcp` is a read-only MCP server (stdio; the database is opened `mode=ro`) with tools `list_incidents`,
+`show_incident`, `list_devices`, `ai_usage`. Add it to Claude Code (placeholders):
+
+```
+claude mcp add --scope user netmon -- ssh <monitor-host> sudo docker exec -i netmon netsec mcp
+```
+
+### Home Assistant and weekly review
+
+`netsec ha` publishes MQTT discovery sensors (open incidents, top severity, last incident, new devices, AI cost,
+heartbeat) when `mqtt.host` is set. `netsec review` sends a weekly AI summary of the week to Telegram
+(`ai.models.review`, prompt `skills/review`).
 
 ## AI review in CI
 

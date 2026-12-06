@@ -13,6 +13,7 @@ DEFAULTS = {
     "syslog": {
         "listen": "0.0.0.0:5514",
         "file": None,
+        "log_file": None,
         "ignore": ["user monitor"],
         "service_users": ["monitor", "api_read"],
         "home_dhcp_servers": ["defconf"],
@@ -23,12 +24,14 @@ DEFAULTS = {
     "dahua": {"nvr": None},
     "airos": {"radios": []},
     "archer": {"hosts": []},
+    "mqtt": {"host": None, "port": 1883, "discovery_prefix": "homeassistant"},
     "ai": {
         "enabled": False,
         "models": {
             "triage": "deepseek/deepseek-v4.1-flash",
             "investigate": "anthropic/claude-sonnet-5.5",
             "challenge": "deepseek/deepseek-v4-pro",
+            "review": "anthropic/claude-sonnet-5.5",
         },
         "budget": {"month": 10.0, "day": 1.0, "investigation": 0.30},
         "timeout": 25,

@@ -3,11 +3,12 @@
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
 
-from . import ai, bot, config, db, pipeline
+from . import ai, bot, config, db, mcp, mqtt, pipeline, review
 
 
 def _t(ts: int | None) -> str:
@@ -79,6 +80,34 @@ def cmd_bot(con, a, cfg):
     bot.run(con, cfg)
 
 
+def cmd_ha(con, a, cfg):
+    m = cfg["mqtt"]
+    if not m["host"]:
+        print("mqtt disabled")
+        return
+    msgs = mqtt.ha_messages(con, cfg, time.time())
+    try:
+        mqtt.publish(
+            m["host"], m["port"], os.environ.get("NETMON_MQTT_USER"), os.environ.get("NETMON_MQTT_PASSWORD"), msgs
+        )
+    except (OSError, ValueError) as e:
+        logging.getLogger("netmon").error("mqtt publish failed: %s", type(e).__name__)  # no details: may hold secrets
+        sys.exit(1)
+    print(f"published {len(msgs)} messages")
+
+
+def cmd_review(con, a, cfg):
+    if a.dry_run:
+        now = time.time()
+        print(review.context(con, cfg, now - a.days * 86400, now))
+    elif review.weekly(con, cfg, a.days) is None:
+        sys.exit("review skipped")
+
+
+def cmd_mcp(con, a, cfg):
+    mcp.run(cfg)
+
+
 def cmd_import_legacy(con, a, cfg):
     """Imports legacy known_macs.txt (mac<TAB>ip<TAB>name) and known.txt ("ip port") as baselines."""
     d, now, nd, np_ = Path(a.dir), int(time.time()), 0, 0
@@ -120,6 +149,12 @@ def main(argv=None):
     sub.add_parser("probe", help="reachability probe of watched devices (timer)").set_defaults(fn=cmd_probe)
     sub.add_parser("syslog", help="syslog watcher daemon").set_defaults(fn=cmd_syslog)
     sub.add_parser("bot", help="Telegram bot daemon").set_defaults(fn=cmd_bot)
+    sub.add_parser("ha", help="publish Home Assistant sensors over MQTT (timer)").set_defaults(fn=cmd_ha)
+    s = sub.add_parser("review", help="weekly AI review (timer)")
+    s.add_argument("--days", type=int, default=7)
+    s.add_argument("--dry-run", action="store_true", help="print the redacted context, no model call")
+    s.set_defaults(fn=cmd_review)
+    sub.add_parser("mcp", help="read-only MCP server on stdin/stdout").set_defaults(fn=cmd_mcp, nodb=True)
     s = sub.add_parser("import-legacy", help="import legacy netmon baselines")
     s.add_argument("dir")
     s.set_defaults(fn=cmd_import_legacy)
@@ -127,7 +162,7 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # request URLs may carry session tokens
     cfg = config.load(a.config)
-    a.fn(db.connect(cfg["db"]), a, cfg)
+    a.fn(None if getattr(a, "nodb", False) else db.connect(cfg["db"]), a, cfg)  # mcp opens the DB read-only itself
 
 
 if __name__ == "__main__":

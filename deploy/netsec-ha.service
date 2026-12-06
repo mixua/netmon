@@ -1,0 +1,9 @@
+[Unit]
+Description=netmon Home Assistant MQTT sensors
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=netmon
+EnvironmentFile=-/etc/netmon/netmon.env
+ExecStart=/opt/netmon/bin/netsec ha
