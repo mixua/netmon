@@ -114,10 +114,20 @@ incidents with triage risk >= 4 are investigated automatically, and a risk >= 4 
 ### MCP server
 
 `netsec mcp` is a read-only MCP server (stdio; the database is opened `mode=ro`) with tools `list_incidents`,
-`show_incident`, `list_devices`, `ai_usage`. Add it to Claude Code (placeholders):
+`show_incident`, `list_devices`, `ai_usage`. Arguments are validated strictly; answers are wrapped as untrusted
+data, strings are cut to 2000 chars, env secrets are masked and subscriber names are redacted (`ai.redact` plus the
+directory). The process drops `NETMON_*` secrets from its environment at start.
+
+Use a dedicated SSH key that can run nothing else. On the monitor host, in `~/.ssh/authorized_keys`:
 
 ```
-claude mcp add --scope user netmon -- ssh <monitor-host> sudo docker exec -i netmon netsec mcp
+restrict,command="sudo -n /usr/bin/docker exec -i netmon netsec mcp" ssh-ed25519 AAAA... netmon-mcp
+```
+
+Then add it to Claude Code (placeholders):
+
+```
+claude mcp add --scope user netmon -- ssh -i ~/.ssh/netmon_mcp -o IdentitiesOnly=yes <monitor-host>
 ```
 
 ### Home Assistant and weekly review

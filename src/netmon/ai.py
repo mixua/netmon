@@ -108,12 +108,12 @@ def check_budget(con, cfg: dict, now: float) -> None:
     raise e
 
 
-def redact(cfg: dict, text: str) -> str:
+def redact(cfg: dict, text: str, macs: bool = True) -> str:
     names = cfg["ai"]["redact"]
     names = names + [n for n in directory.secrets(cfg) if n.lower() not in {x.lower() for x in names}]
     for i, n in sorted(enumerate(names, 1), key=lambda p: -len(p[1])):
         text = re.sub(re.escape(n), f"сусід-{i}", text, flags=re.I)
-    return _MAC_ANY.sub(lambda m: m.group(0)[:8] + ":xx:xx:xx", text)
+    return _MAC_ANY.sub(lambda m: m.group(0)[:8] + ":xx:xx:xx", text) if macs else text
 
 
 def load_skill(name: str) -> str:
