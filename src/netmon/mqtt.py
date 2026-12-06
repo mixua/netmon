@@ -98,6 +98,7 @@ def ha_messages(con, cfg: dict, now: float) -> list[tuple[str, str, bool]]:
     for obj, extra in sensors.items():
         conf = {
             "unique_id": f"netmon_{obj}",
+            "default_entity_id": f"sensor.netmon_{obj}",  # stable ids, not transliterated names
             "state_topic": topic,
             "value_template": f"{{{{ value_json.{obj} }}}}",
             "device": {"identifiers": ["netmon"], "name": "netmon", "manufacturer": "netmon"},
