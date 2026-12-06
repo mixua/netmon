@@ -26,7 +26,7 @@ def _send(cfg: dict, text: str, what: str, markup: dict | None = None, reply_to:
         if markup:
             body["reply_markup"] = markup
         if reply_to:
-            body["reply_to_message_id"] = reply_to
+            body["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
         try:
             r = httpx.post(f"https://api.telegram.org/bot{token}/sendMessage", json=body, timeout=15)
             r.raise_for_status()
