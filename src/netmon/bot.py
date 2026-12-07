@@ -32,7 +32,7 @@ def help_text(cfg: dict) -> str:
         f"Команди:\n{cmds}\n\n"
         "Номер інциденту можна писати коротко: NS-1206-007, 1206-007 або 7 (найсвіжіший з таким номером).\n"
         "Просто номер без команди = /show.\n"
-        "Якщо алерти йдуть у канал, команди пишіть боту в особистий чат.\n"
+        "Команди працюють в особистому чаті з ботом і в каналі сповіщень (пишуть лише його адміни).\n"
         "Відповідь на алерт: ID можна не писати («ack», «розслідуй», «/show»).\n\n"
         "Кнопки під алертом:\n✅ Мій — це мій пристрій, закрити\n👤 Гість — гість, закрити\n"
         "🔎 Розслідувати — запустити AI-розслідування\n\n"
@@ -212,13 +212,40 @@ def _command(con, cfg: dict, m: dict) -> None:
     investigate_post(con, cfg, inc_id, cmd, alert_mid or mid)
 
 
+def _foreign(con, cfg: dict, c: dict, why: str) -> None:
+    """The bot was added to, or written from, a chat that is not ours: an incident, never the message text."""
+    name = c.get("title") or c.get("username") or " ".join(filter(None, (c.get("first_name"), c.get("last_name"))))
+    pipeline._raise(
+        con,
+        cfg,
+        source="telegram",
+        kind="bot_foreign_chat",
+        subject=str(c.get("id")),
+        data={"type": c.get("type"), "name": name, "why": why},
+        severity="medium",
+        title=f"Бот netmon у чужому чаті ({c.get('type')}: {name or c.get('id')}): {why}",
+        window=86400,
+    )
+
+
 def handle(con, cfg: dict, upd: dict) -> None:
     obj = upd.get("callback_query") or upd.get("message") or upd.get("channel_post") or {}
     chat = str(((obj.get("message") or obj).get("chat") or {}).get("id"))
     sender, owner = str((obj.get("from") or {}).get("id")), _owner_id(cfg)
-    in_alert_chat = chat == _owner(cfg) and (not owner or sender == owner)  # channel/group: owner's taps only
+    if mcm := upd.get("my_chat_member"):
+        c = mcm.get("chat") or {}
+        ours = str(c.get("id")) in (_owner(cfg), owner)
+        if not ours and (mcm.get("new_chat_member") or {}).get("status") in ("member", "administrator"):
+            _foreign(con, cfg, c, "бота додано")
+        return
+    # alert channel: only its admins can post, so a post there is the owner's; other channels are ignored
+    in_channel = "channel_post" in upd and chat == _owner(cfg)
+    in_alert_chat = chat == _owner(cfg) and (not owner or sender == owner)  # group: owner's messages/taps only
     dm = bool(owner) and chat == owner  # private chat id == user id
-    if "channel_post" in upd or not (in_alert_chat or dm):  # channel posts are logged only, to learn the id
+    if not (in_channel or ("channel_post" not in upd and (in_alert_chat or dm))):
+        c = (obj.get("message") or obj).get("chat") or {}
+        if c.get("type") == "private" and "message" in upd:
+            _foreign(con, cfg, c, "чуже повідомлення в особисті")
         if chat not in _ignored:
             _ignored.add(chat)
             log.warning("bot: ignoring chat %s", chat)
@@ -234,7 +261,7 @@ def handle(con, cfg: dict, upd: dict) -> None:
 def step(con, cfg: dict) -> None:
     """One long-poll round; offset is persisted so restarts don't replay updates."""
     row = con.execute("SELECT value FROM ai_state WHERE key = 'tg_offset'").fetchone()
-    body = {"timeout": 50, "allowed_updates": ["message", "callback_query", "channel_post"]}
+    body = {"timeout": 50, "allowed_updates": ["message", "callback_query", "channel_post", "my_chat_member"]}
     if row:
         body["offset"] = int(row["value"])
     for upd in _call("getUpdates", body, timeout=60)["result"]:

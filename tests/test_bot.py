@@ -283,10 +283,54 @@ def test_channel_alerts_owner_dm_commands(con, monkeypatch):
     ch = {**TG, "notify": {**TG["notify"], "telegram_chat_id": "-1001", "telegram_owner_id": "5"}}
     inc = alert(con)
     bot.handle(con, ch, cb(f"mine:{inc}", chat=-1001, user=6))  # subscriber's tap: ignored
-    bot.handle(con, ch, msg("/status", chat=6, user=6))  # stranger's DM: ignored
-    bot.handle(con, ch, {"update_id": 3, "channel_post": {"chat": {"id": -1001}, "text": "/ack 1"}})
-    assert not out and con.execute("SELECT status FROM incidents").fetchone()[0] == "open"
+    bot.handle(con, ch, {"update_id": 3, "channel_post": {"message_id": 9, "chat": {"id": -1002}, "text": "/ack 1"}})
+    assert not out and con.execute("SELECT status FROM incidents").fetchone()[0] == "open"  # other channel: ignored
     bot.handle(con, ch, msg("/status", chat=5))  # owner's DM: answered there
     assert out[-1][2] == "5" and out[-1][1] == 7
     bot.handle(con, ch, cb(f"guest:{inc}", chat=-1001))  # owner's tap in the channel: answered in the channel
     assert out[-1][2] is None and con.execute("SELECT resolution FROM incidents").fetchone()[0] == "guest"
+
+
+def test_alert_channel_posts_are_owner_commands(con, monkeypatch):
+    out = []
+    monkeypatch.setattr(
+        pipeline,
+        "_send",
+        lambda cfg, text, what, markup=None, reply_to=None, chat=None: out.append((text, reply_to, chat)),
+    )
+    ch = {**TG, "notify": {**TG["notify"], "telegram_chat_id": "-1001", "telegram_owner_id": "5"}}
+    inc = alert(con)
+    post = lambda text: {"update_id": 3, "channel_post": {"message_id": 9, "chat": {"id": -1001}, "text": text}}  # noqa: E731
+    bot.handle(con, ch, post("/list"))
+    assert inc in out[-1][0] and out[-1][1] == 9 and out[-1][2] is None  # answered in the channel, as a reply
+    bot.handle(con, ch, post(inc.split("-", 1)[1]))  # short number = /show
+    assert out[-1][0].startswith(inc)
+    bot.handle(con, ch, post("/ack 1"))
+    assert con.execute("SELECT status FROM incidents WHERE id = ?", (inc,)).fetchone()[0] == "acked"
+
+
+def test_foreign_chat_raises_incident(con, monkeypatch):
+    out = []
+    monkeypatch.setattr(
+        pipeline,
+        "_send",
+        lambda cfg, text, what, markup=None, reply_to=None, chat=None: out.append((text, reply_to, chat)),
+    )
+    ch = {**TG, "notify": {**TG["notify"], "telegram_chat_id": "-1001", "telegram_owner_id": "5"}}
+    added = {"chat": {"id": -2002, "type": "supergroup", "title": "Strangers"}, "new_chat_member": {"status": "member"}}
+    for _ in range(2):  # repeats merge into one incident
+        bot.handle(con, ch, {"update_id": 4, "my_chat_member": added})
+    dm = {
+        "message_id": 1,
+        "chat": {"id": 6, "type": "private", "first_name": "Eve"},
+        "from": {"id": 6},
+        "text": "secret",
+    }
+    bot.handle(con, ch, {"update_id": 5, "message": dm})
+    own = {"chat": {"id": -1001, "type": "channel"}, "new_chat_member": {"status": "administrator"}}
+    bot.handle(con, ch, {"update_id": 6, "my_chat_member": own})  # our channel: fine
+    rows = con.execute(
+        "SELECT key, count, title FROM incidents WHERE rule = 'bot_foreign_chat' ORDER BY key"
+    ).fetchall()
+    assert [(r[0], r[1]) for r in rows] == [("bot_foreign_chat:-2002", 2), ("bot_foreign_chat:6", 1)]
+    assert "Strangers" in rows[0][2] and not any("secret" in t for t, _, _ in out)
