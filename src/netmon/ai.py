@@ -1,5 +1,6 @@
 """AI layer: OpenRouter client, budget guard, pseudonymisation, incident triage. Never required by the core."""
 
+import hashlib
 import json
 import logging
 import os
@@ -108,11 +109,28 @@ def check_budget(con, cfg: dict, now: float) -> None:
     raise e
 
 
-def redact(cfg: dict, text: str, macs: bool = True) -> str:
+def _secret_names(cfg: dict) -> list[str]:
     names = cfg["ai"]["redact"]
-    names = names + [n for n in directory.secrets(cfg) if n.lower() not in {x.lower() for x in names}]
-    for i, n in sorted(enumerate(names, 1), key=lambda p: -len(p[1])):
-        text = re.sub(re.escape(n), f"сусід-{i}", text, flags=re.I)
+    return names + [n for n in directory.secrets(cfg) if n.lower() not in {x.lower() for x in names}]
+
+
+def pseudonym(name: str) -> str:
+    # stable across directory changes, so stored AI text can be mapped back later
+    return "сусід-" + hashlib.sha256(name.lower().encode()).hexdigest()[:6]
+
+
+def unredact(cfg: dict, text: str) -> str:
+    """Pseudonyms back to real names, for the owner's own chat only (never for model input)."""
+    back = {pseudonym(n): n for n in _secret_names(cfg)}
+    return re.sub(r"сусід-[0-9a-f]{6}\b", lambda m: back.get(m.group(0), m.group(0)), text)
+
+
+def redact(cfg: dict, text: str, macs: bool = True) -> str:
+    names = sorted(_secret_names(cfg), key=len, reverse=True)
+    if names:  # one pass, longest first: a short name can't hit inside an inserted pseudonym
+        by = {n.lower(): n for n in names}
+        rx = re.compile("|".join(map(re.escape, names)), re.I)
+        text = rx.sub(lambda m: pseudonym(by[m.group(0).lower()]), text)
     return _MAC_ANY.sub(lambda m: m.group(0)[:8] + ":xx:xx:xx", text) if macs else text
 
 

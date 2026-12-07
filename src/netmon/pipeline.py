@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 
 import httpx
@@ -27,9 +28,43 @@ def _names(con, cfg: dict) -> dict:
     return {**subs, **cfg["names"]}
 
 
+_BARE_IP = re.compile(r"(?<![\d.(])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")  # not already "name (ip)"
+
+
+def display_names(con, cfg: dict) -> dict:
+    """ip -> name for people: billing name (while the billed MAC holds the IP) > DHCP name > config names."""
+    seen, out = {}, dict(cfg["names"])
+    if con is not None:
+        for r in con.execute("SELECT ip, mac, name FROM devices WHERE ip != '' ORDER BY last_seen"):
+            seen[r["ip"]] = r["mac"]
+            if r["name"] and r["name"] != r["ip"]:
+                out[r["ip"]] = r["name"]
+    for e in directory.load(cfg):
+        if e["ip"] and e.get("name") and (not e["mac"] or seen.get(e["ip"], e["mac"]) == e["mac"]):
+            out[e["ip"]] = e["name"]
+    return out
+
+
+def display(cfg: dict, text: str, con=None) -> str:
+    """Owner-facing text: real names back instead of AI pseudonyms, and 'name (ip)' for every bare known IP."""
+    own = con is None and cfg["db"] != ":memory:" and os.path.exists(cfg["db"])
+    if own:
+        con = sqlite3.connect(f"file:{cfg['db']}?mode=ro", uri=True, timeout=5)
+        con.row_factory = sqlite3.Row
+    try:
+        names = display_names(con, cfg)
+    except sqlite3.Error:
+        names = dict(cfg["names"])
+    finally:
+        if own:
+            con.close()
+    text = ai.unredact(cfg, text)
+    return _BARE_IP.sub(lambda m: f"{names[m.group(1)]} ({m.group(1)})" if m.group(1) in names else m.group(1), text)
+
+
 def _send(cfg: dict, text: str, what: str, markup=None, reply_to: int | None = None, chat: str | None = None):
     """Telegram message_id (int), True in log mode, None on failure."""
-    mid = True
+    text, mid = display(cfg, text), True
     if cfg["notify"]["mode"] == "telegram":
         token = os.environ.get("NETMON_TELEGRAM_TOKEN")
         chat = chat or os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]

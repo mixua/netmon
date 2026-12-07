@@ -1,0 +1,10 @@
+#!/bin/sh
+# Read-only MCP server in a throwaway container: no secrets, no network, DB and config read-only.
+# Install: /usr/local/sbin/netmon-mcp (root:root 755); ssh forced command: sudo -n /usr/local/sbin/netmon-mcp
+exec /usr/bin/docker run --rm -i --name "netmon-mcp-$$" \
+  --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --memory 256m --pids-limit 64 \
+  -v /etc/localtime:/etc/localtime:ro \
+  -v /etc/netmon/config.yaml:/etc/netmon/config.yaml:ro \
+  -v /var/lib/netmon:/var/lib/netmon:ro \
+  netmon mcp

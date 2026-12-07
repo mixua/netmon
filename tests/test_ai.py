@@ -86,7 +86,7 @@ def test_budget_refusal_and_single_notice(con):
 
 def test_redact():
     out = ai.redact(CFG, "ivanov and Iv at 00:00:5E:00:53:0A, ip 192.0.2.5")
-    assert out == "сусід-1 and сусід-2 at 00:00:5E:xx:xx:xx, ip 192.0.2.5"
+    assert out == f"{ai.pseudonym('Ivanov')} and {ai.pseudonym('Iv')} at 00:00:5E:xx:xx:xx, ip 192.0.2.5"
 
 
 def test_triage_stores_and_redacts(con):
@@ -102,7 +102,7 @@ def test_triage_stores_and_redacts(con):
         0.01,
     )
     sent = seen[0].content.decode()
-    assert "Ivanov" not in sent and "сусід-1" in sent and "00:00:5E:00:53:0A" not in sent
+    assert "Ivanov" not in sent and ai.pseudonym("Ivanov") in sent and "00:00:5E:00:53:0A" not in sent
     assert ai.spent(con, T0 - 1) == 0.01
 
 

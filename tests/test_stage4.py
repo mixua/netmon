@@ -1,5 +1,6 @@
 import json
 import socketserver
+import sqlite3
 import threading
 import time
 
@@ -124,7 +125,7 @@ def test_review_weekly(caplog):
 
     out = review.weekly(con, CFG, now=T0 + 3600, transport=httpx.MockTransport(h))
     assert out == "Все тихо."
-    assert "Ivanov" not in seen[0]["messages"][1]["content"] and "сусід-1" in seen[0]["messages"][1]["content"]
+    assert "Ivanov" not in seen[0]["messages"][1]["content"] and "сусід-" in seen[0]["messages"][1]["content"]
     assert seen[0]["model"] == CFG["ai"]["models"]["review"]
     assert con.execute("SELECT purpose, cost FROM ai_usage").fetchone()[:] == ("review", 0.01)
     assert "Тижневий огляд" in caplog.text
@@ -139,6 +140,21 @@ def ro(tmp_path):
     inc = rec(con, "new_device", "high", "z", now=T0 + 99)
     con.close()
     return mcp.open_ro(str(p)), inc
+
+
+def test_mcp_open_ro_on_readonly_dir(tmp_path):
+    p = tmp_path / "n.db"
+    con = db.connect(p)  # WAL; closing removes -wal/-shm
+    seed(con)
+    con.close()
+    tmp_path.chmod(0o555)  # like the ro bind mount of the MCP container
+    try:
+        ro = mcp.open_ro(str(p))
+        assert ro.execute("SELECT count(*) FROM incidents").fetchone()[0] > 0
+        with pytest.raises(sqlite3.OperationalError):
+            ro.execute("DELETE FROM incidents")
+    finally:
+        tmp_path.chmod(0o755)
 
 
 def rpc(con, method, params=None, id=1):

@@ -1,6 +1,8 @@
 """netsec: query incidents/devices, run collectors."""
 
 import argparse
+import contextlib
+import io
 import json
 import logging
 import os
@@ -15,12 +17,26 @@ def _t(ts: int | None) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
 
 
+def _named(fn):
+    """Owner-facing output: names before IPs, pseudonyms resolved (same as Telegram)."""
+
+    def run(con, a, cfg):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn(con, a, cfg)
+        sys.stdout.write(pipeline.display(cfg, buf.getvalue(), con))
+
+    return run
+
+
+@_named
 def cmd_list(con, a, cfg):
     q = "SELECT * FROM incidents" + ("" if a.all else " WHERE status = 'open'")
     for r in con.execute(q + " ORDER BY created DESC LIMIT ?", (a.limit,)):
         print(f"{r['id']}  {_t(r['last_seen'])}  {r['severity']:<8} {r['status']:<6} x{r['count']:<4} {r['title']}")
 
 
+@_named
 def cmd_show(con, a, cfg):
     r = con.execute("SELECT * FROM incidents WHERE id = ?", (a.id.upper(),)).fetchone()
     if not r:

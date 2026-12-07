@@ -120,10 +120,12 @@ incidents with triage risk >= 4 are investigated automatically, and a risk >= 4 
 data, strings are cut to 2000 chars, env secrets are masked and subscriber names are redacted (`ai.redact` plus the
 directory). The process drops `NETMON_*` secrets from its environment at start.
 
-Use a dedicated SSH key that can run nothing else. On the monitor host, in `~/.ssh/authorized_keys`:
+Run it in its own throwaway container with no secrets, no network and the database/config mounted read-only:
+install `deploy/netmon-mcp` as `/usr/local/sbin/netmon-mcp` (root-owned) and use a dedicated SSH key that can run
+nothing else. On the monitor host, in `~/.ssh/authorized_keys`:
 
 ```
-restrict,command="sudo -n /usr/bin/docker exec -i netmon netsec mcp" ssh-ed25519 AAAA... netmon-mcp
+restrict,command="sudo -n /usr/local/sbin/netmon-mcp" ssh-ed25519 AAAA... netmon-mcp
 ```
 
 Then add it to Claude Code (placeholders):

@@ -208,6 +208,11 @@ def handle(con, cfg: dict, msg: dict) -> dict | None:
 
 def open_ro(path: str) -> sqlite3.Connection:
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    try:
+        con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+    except sqlite3.OperationalError:  # ro mount and no -wal/-shm (writer stopped): read the file as is
+        con.close()
+        con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA query_only=ON")
     return con
