@@ -43,7 +43,13 @@ def _send(cfg: dict, text: str, what: str, markup=None, reply_to: int | None = N
             r.raise_for_status()
             mid = r.json()["result"]["message_id"]
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
-            log.error("notify %s failed: %s", what, type(e).__name__)  # no URL: it carries the token
+            desc = ""
+            if isinstance(e, httpx.HTTPStatusError):  # Telegram's reason, e.g. missing channel rights; never the URL
+                try:
+                    desc = f" {e.response.status_code} {e.response.json().get('description', '')}"
+                except ValueError:
+                    desc = f" {e.response.status_code}"
+            log.error("notify %s failed: %s%s", what, type(e).__name__, desc)  # no URL: it carries the token
             return None
     log.warning("ALERT %s", text)
     return mid
