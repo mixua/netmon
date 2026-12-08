@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS device_info (ip TEXT PRIMARY KEY, info TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS wifi_clients (
   ap TEXT, mac TEXT, ip TEXT, name TEXT, band TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (ap, mac)
 );
+CREATE TABLE IF NOT EXISTS wifi_events (
+  ts INTEGER, ap TEXT, mac TEXT, event TEXT, PRIMARY KEY (ts, ap, mac, event)
+);
 CREATE TABLE IF NOT EXISTS radio_macs (
   radio TEXT, mac TEXT, port TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (radio, mac)
 );

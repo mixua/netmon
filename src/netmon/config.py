@@ -27,6 +27,7 @@ DEFAULTS = {
     "airos": {"radios": []},
     "archer": {"hosts": []},
     "cudy": {"hosts": []},
+    "ap_journal": {"file": None, "ap": None},
     "mqtt": {"host": None, "port": 1883, "discovery_prefix": "homeassistant"},
     "ai": {
         "enabled": False,

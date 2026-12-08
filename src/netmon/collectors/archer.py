@@ -99,13 +99,13 @@ def parse_clients(lines: list[str]) -> list[dict]:
     ]
 
 
-def collect(cfg: dict, transport=None) -> dict[str, list[dict]]:
+def collect(cfg: dict, transport=None, hosts: list[str] | None = None) -> dict[str, list[dict]]:
     pw = os.environ.get("NETMON_ARCHER_PASSWORD")
     if not cfg["archer"]["hosts"] or not pw:
         log.info("archer: no hosts or password, skipped")
         return {}
     out = {}
-    for ip in cfg["archer"]["hosts"]:
+    for ip in hosts or cfg["archer"]["hosts"]:
         with httpx.Client(base_url=f"http://{ip}", timeout=15, transport=transport) as c:
             s = Session(c)
             try:

@@ -1,0 +1,6 @@
+[Unit]
+Description=netmon: copy Wi-Fi AP association events from the host journal
+
+[Service]
+Type=oneshot
+ExecStart=/opt/netmon/bin/netmon-apjournal.sh

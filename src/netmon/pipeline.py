@@ -531,6 +531,41 @@ def update_wifi(con, seen: dict[str, list[dict]], now: float) -> None:
     )
 
 
+_AP_LINE = re.compile(r"^(\d+) \S+ (CONNECTED|DISCONNECTED) ((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})$")
+
+
+def ingest_ap_events(con, cfg: dict, now: float) -> None:
+    """Append new '<ts> <iface> <CONNECTED|DISCONNECTED> <mac>' lines of the host AP journal to wifi_events."""
+    f, ap = cfg["ap_journal"]["file"], cfg["ap_journal"]["ap"]
+    if not f or not ap or not os.path.exists(f):
+        return
+    row = con.execute("SELECT value FROM ai_state WHERE key = 'ap_journal_offset'").fetchone()
+    off = int(row[0]) if row else 0
+    if off > os.path.getsize(f):  # truncated or rewritten: start over, rows are deduplicated by the key
+        off = 0
+    with open(f, "rb") as fh:
+        fh.seek(off)
+        data = fh.read()
+    data = data[: data.rfind(b"\n") + 1]  # a half-written last line waits for the next pass
+    for ln in data.decode("utf-8", "replace").splitlines():
+        if m := _AP_LINE.match(ln.strip()):
+            ts, ev, mac = int(m[1]), m[2], m[3].upper()
+            con.execute("INSERT OR IGNORE INTO wifi_events (ts, ap, mac, event) VALUES (?, ?, ?, ?)", (ts, ap, mac, ev))
+            if ev == "CONNECTED":
+                con.execute(
+                    "INSERT INTO wifi_clients (ap, mac, ip, name, band, first_seen, last_seen)"
+                    " VALUES (?, ?, '', '', '2.4G', ?, ?)"
+                    " ON CONFLICT (ap, mac) DO UPDATE SET last_seen = MAX(last_seen, excluded.last_seen)",
+                    (ap, mac, ts, ts),
+                )
+    con.execute(
+        "INSERT INTO ai_state (key, value) VALUES ('ap_journal_offset', ?)"
+        " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (str(off + len(data)),),
+    )
+    con.execute("DELETE FROM wifi_events WHERE ts < ?", (int(now) - 30 * 86400,))
+
+
 def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     raised, static = [], set()
@@ -565,6 +600,7 @@ def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
     run("dahua", lambda: raised.extend(update_nvr(con, cfg, dahua.collect(cfg), now)))
     run("archer", lambda: update_wifi(con, archer.collect(cfg), now))
     run("cudy", lambda: update_wifi(con, cudy.collect(cfg), now))
+    run("ap_journal", lambda: ingest_ap_events(con, cfg, now))
     run("airos", lambda: raised.extend(update_radio_macs(con, cfg, airos.collect(cfg), now)))
     log.info("collect done: %d incident(s) touched", len(raised))
     return raised

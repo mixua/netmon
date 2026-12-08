@@ -112,6 +112,23 @@ evidence, risk N/5, what to do) is stored, shown by `netsec show ID` and posted 
 incidents with triage risk >= 4 are investigated automatically, and a risk >= 4 report gets a second opinion from
 `ai.models.challenge`. The bot and the AI can only read and propose: nothing on the network is ever changed.
 
+Each investigation or deep run first does bounded live checks (about 15 s total, no model calls): ping/TCP to known
+ports, the router's ARP/DHCP/bridge-host entry for the device and, for APs it used in the last 24 h, whether it is
+connected now (plus Cudy AP uptime). The device itself is only pinged or TCP-connected, never queried over HTTP.
+
+#### Wi-Fi events from a Linux AP
+
+For an AP run by the monitoring host itself (wpa_supplicant/hostapd AP mode) a host-side timer copies association
+events from the journal to a file the container reads (`ap_journal.file`, `ap_journal.ap` in the config):
+
+```
+install -m755 deploy/netmon-apjournal.sh /opt/netmon/bin/
+install -m644 deploy/netmon-apjournal.service deploy/netmon-apjournal.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now netmon-apjournal.timer
+```
+
+The next `netsec collect` ingests it into `wifi_events` (30 days) and `wifi_clients`.
+
 ### MCP server
 
 `netsec mcp` is a read-only MCP server (stdio; the database is opened `mode=ro`) with tools `list_incidents`,

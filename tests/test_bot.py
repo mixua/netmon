@@ -162,6 +162,7 @@ def test_tools_are_read_only(con):
         "iot_destinations",
         "syslog_lines",
         "wifi_history",
+        "wifi_events",
         "ap_health",
         "outages_around",
     }

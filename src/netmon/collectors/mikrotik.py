@@ -29,7 +29,7 @@ IOT_DST = (
 MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 
-def ssh(router: str, user: str, key: str | None, command: str) -> str:
+def ssh(router: str, user: str, key: str | None, command: str, timeout: int = 60) -> str:
     args = [
         "ssh",
         "-o",
@@ -43,7 +43,7 @@ def ssh(router: str, user: str, key: str | None, command: str) -> str:
     ]
     if key:
         args += ["-i", key]
-    r = subprocess.run([*args, f"{user}@{router}", command], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([*args, f"{user}@{router}", command], capture_output=True, text=True, timeout=timeout)
     return r.stdout.replace("\r", "") if r.returncode == 0 else ""
 
 
@@ -125,3 +125,43 @@ def collect(cfg: dict) -> tuple[dict, set[str], list[tuple[str, str]], dict[str,
             }
     devices, static, arp = parse("\n".join(leases), "\n".join(arps), cfg["home_net"])
     return devices, static, arp, nat, ok, iot
+
+
+def host(router: str, user: str, key: str | None, mac: str | None, ip: str | None) -> dict:
+    """Read-only view of one host: ARP entry, DHCP lease and bridge host entry (raises OSError if SSH fails)."""
+    ip = str(ipaddress.ip_address(ip)) if ip else None
+    if mac and not MAC_RE.match(mac := mac.upper()):
+        raise ValueError("bad mac")
+    cmd = ""
+    if ip or mac:
+        sel = f'address="{ip}"' if ip else f'mac-address="{mac}"'
+        cmd += (
+            f':foreach x in=[/ip arp find where {sel}] do={{:local t "";'
+            " :do {:set t [/ip arp get $x status]} on-error={};"
+            f' :put ("arp|" . [/ip arp get $x mac-address] . "|" . [/ip arp get $x interface] . "|" . $t)}};'
+        )
+    if mac:
+        cmd += (
+            f':foreach l in=[/ip dhcp-server lease find where mac-address="{mac}"] do={{:local h ""; :local s "";'
+            " :do {:set h [/ip dhcp-server lease get $l host-name]} on-error={};"
+            " :do {:set s [/ip dhcp-server lease get $l last-seen]} on-error={};"
+            ' :put ("lease|" . [/ip dhcp-server lease get $l status] . "|" . $s . "|" . $h'
+            ' . "|" . [/ip dhcp-server lease get $l server])};'
+            f':foreach b in=[/interface bridge host find where mac-address="{mac}"] do={{'
+            ':put ("host|" . [/interface bridge host get $b on-interface]'
+            ' . "|" . [/interface bridge host get $b bridge])};'
+        )
+    out = ssh(router, user, key, cmd + ':put "END"', timeout=12)
+    if not out.rstrip().endswith("END"):
+        raise OSError("router unreachable")
+    names = {
+        "arp": ("mac", "interface", "status"),
+        "lease": ("status", "last_seen", "host_name", "server"),
+        "host": ("on_interface", "bridge"),
+    }
+    res: dict = {}
+    for ln in out.splitlines():
+        kind, *f = ln.strip().split("|")
+        if kind in names:
+            res.setdefault(kind, []).append(dict(zip(names[kind], f, strict=False)))
+    return res

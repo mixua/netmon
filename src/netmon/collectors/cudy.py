@@ -67,19 +67,35 @@ def login(c: httpx.Client, password: str) -> None:
         raise PermissionError("cudy login rejected")
 
 
-def collect(cfg: dict, transport=None) -> dict[str, list[dict]]:
+def parse_uptime(page: str) -> int | None:
+    """Seconds from the 'Uptime' row of the status page ('1d 02h 03m 04s' or '02:03:04'), else None."""
+    m = re.search(r"Uptime\W+(.{0,40})", html.unescape(re.sub(r"<[^>]+>", " ", page)), re.S | re.I)
+    v = m.group(1) if m else ""
+    if units := re.findall(r"(\d+)\s*([dhms])", v):
+        return sum(int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u] for n, u in units)
+    if t := re.match(r"\s*(\d+):(\d+):(\d+)", v):
+        return int(t[1]) * 3600 + int(t[2]) * 60 + int(t[3])
+    return None
+
+
+def collect(
+    cfg: dict, transport=None, hosts: list[str] | None = None, info: dict | None = None
+) -> dict[str, list[dict]]:
+    """info, if given, gets {ip: {"uptime_s": ...}} from the status page (one extra GET per AP)."""
     pw = os.environ.get("NETMON_CUDY_PASSWORD")
     if not cfg["cudy"]["hosts"] or not pw:
         log.info("cudy: no hosts or password, skipped")
         return {}
     out = {}
-    for ip in cfg["cudy"]["hosts"]:
+    for ip in hosts or cfg["cudy"]["hosts"]:
         with httpx.Client(base_url=f"http://{ip}", timeout=15, transport=transport) as c:
             try:
                 login(c, pw)
                 r = c.get("/cgi-bin/luci/admin/network/devices/devlist?detail=1")
                 r.raise_for_status()
                 out[ip] = parse_clients(r.text)
+                if info is not None:
+                    info[ip] = {"uptime_s": parse_uptime(c.get("/cgi-bin/luci/admin/system/status").text)}
             except (httpx.HTTPError, PermissionError, ValueError) as e:
                 log.warning("cudy %s failed: %s", ip, type(e).__name__)
             finally:

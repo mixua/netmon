@@ -42,6 +42,10 @@ archer:
 cudy:
   hosts: []             # Cudy APs, e.g. [10.0.0.21] (password in NETMON_CUDY_PASSWORD)
 
+ap_journal:                           # Wi-Fi events of a Linux AP on the host, see deploy/netmon-apjournal.sh
+  file: null                          # e.g. /var/lib/netmon/ap_events.log
+  ap: null                            # label/IP stored for that AP
+
 dahua:                                # NETMON_DAHUA_NVR_USER / NETMON_DAHUA_NVR_PASSWORD
   nvr: 192.0.2.13                     # NVR JSON-RPC API; cameras are never contacted
 

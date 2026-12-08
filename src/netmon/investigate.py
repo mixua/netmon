@@ -3,17 +3,28 @@
 import json
 import logging
 import re
+import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from . import ai
+from .collectors import archer, cudy, mikrotik, probe
 
 log = logging.getLogger("netmon")
 MAX_ROUNDS = 6
 _RISK = re.compile(r"Ризик\s*(\d)\s*/\s*5")
 
 
+def _iso(ts, fmt="%Y-%m-%d %H:%M"):
+    return time.strftime(fmt, time.localtime(ts)) if isinstance(ts, int | float) and ts else ts or None
+
+
 def _rows(con, sql, *args):
-    return [dict(r) for r in con.execute(sql, args)]
+    """Rows as dicts; ts / created / *_seen columns become ISO local time."""
+    return [
+        {k: _iso(v) if k in ("ts", "created") or k.endswith("_seen") else v for k, v in dict(r).items()}
+        for r in con.execute(sql, args)
+    ]
 
 
 def _incident(con, now, id):
@@ -59,10 +70,6 @@ def _syslog(con, now, contains, limit=20):
 _OUTAGE_RULES = ("availability", "device_gone", "camera_disconnected")
 
 
-def _iso(ts):
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else None
-
-
 def _wifi_history(con, now, mac_or_ip=None, **kw):
     q = str(mac_or_ip or next(iter(kw.values()), ""))
     rows = _rows(
@@ -71,7 +78,7 @@ def _wifi_history(con, now, mac_or_ip=None, **kw):
         q.upper(),
         q,
     )
-    return [{**r, "first_seen": _iso(r["first_seen"]), "last_seen": _iso(r["last_seen"])} for r in rows]
+    return rows
 
 
 def _ap_health(con, now, **kw):
@@ -107,16 +114,130 @@ def _outages(con, now, minutes=30, id=None, **kw):
     )
 
 
-def evidence(con, cfg: dict, inc, now: float | None = None) -> dict:
-    """Facts gathered without the model, capped at ~6000 chars of redacted JSON (oldest rows trimmed first)."""
-    now = time.time() if now is None else now
+def _dur(s):
+    s = int(s)
+    return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+def _sessions(rows):
+    """[(disconnect row, seconds)] for each DISCONNECTED that follows a CONNECTED of the same client and AP."""
+    start, out = {}, []
+    for r in rows:
+        k = (r["ap"], r["mac"])
+        if r["event"] == "CONNECTED":
+            start[k] = r["ts"]
+        elif (t := start.pop(k, None)) is not None:
+            out.append((r, r["ts"] - t))
+    return out
+
+
+def _wifi_events(con, now, mac_or_ip=None, hours=24, **kw):
+    """Last 30 association events of a client (session length on disconnects) and a per-AP summary of `hours`."""
+    q = str(mac_or_ip or next(iter(kw.values()), ""))
+    hours = min(max(int(hours), 1), 168)
+    macs = [
+        r[0]
+        for r in con.execute(
+            "SELECT mac FROM wifi_clients WHERE mac = ? OR ip = ?"
+            " UNION SELECT mac FROM devices WHERE mac = ? OR ip = ?",
+            (q.upper(), q, q.upper(), q),
+        )
+    ]
+    marks = ",".join("?" * len(macs))
+    sql = f"SELECT ts, ap, mac, event FROM wifi_events WHERE mac IN ({marks}) AND ts >= ? ORDER BY ts"
+    rows = [dict(r) for r in con.execute(sql, (*macs, int(now - hours * 3600)))]
+    last = [dict(r) for r in con.execute(sql + " DESC LIMIT 30", (*macs, 0))][::-1]
+    took = {id(r): d for r, d in _sessions(last)}
+    per_ap: dict = {}
+    for r, d in _sessions(rows):
+        per_ap.setdefault(r["ap"], []).append(d)
+    return {
+        "wifi_events": [
+            {"ts": _iso(r["ts"], "%Y-%m-%d %H:%M:%S"), "ap": r["ap"], "event": r["event"]}
+            | ({"session": _dur(took[id(r)])} if id(r) in took else {})
+            for r in last
+        ],
+        "wifi_summary": "; ".join(
+            f"{len(d)} sessions on AP {ap} in {hours}h, median {_dur(statistics.median(d))}" for ap, d in per_ap.items()
+        ),
+    }
+
+
+def _who(con, inc):
+    """(mac, ip, devices) of the incident subject."""
     subject = inc["key"].split(":", 1)[1]
     mac, ip = ai._MAC_ANY.search(subject), ai._IP.search(subject)
     mac, ip = (mac.group(0).upper() if mac else None), (ip.group(0) if ip else None)  # None never matches in SQL
     devices = _rows(
         con, "SELECT mac, ip, name, first_seen, last_seen, source FROM devices WHERE mac = ? OR ip = ?", mac, ip
     )
-    mac, ip = mac or next((d["mac"] for d in devices), None), ip or next((d["ip"] for d in devices), None)
+    return mac or next((d["mac"] for d in devices), None), ip or next((d["ip"] for d in devices), None), devices
+
+
+def _ap_now(cfg, ap, mac):
+    """One AP asked live: is the client connected, its band, the AP client count and uptime."""
+    info: dict = {}
+    if ap in cfg["archer"]["hosts"]:
+        clients = archer.collect(cfg, hosts=[ap]).get(ap)
+    else:
+        clients = cudy.collect(cfg, hosts=[ap], info=info).get(ap)
+    if clients is None:
+        raise ConnectionError("no data")
+    me = next((c for c in clients if c["mac"] == mac), None)
+    out = {"connected": bool(me), "band": me and me["band"], "clients": sum(c["band"] != "wired" for c in clients)}
+    if info.get(ap, {}).get("uptime_s") is not None:
+        out["uptime"] = _dur(info[ap]["uptime_s"])
+    return out
+
+
+def _reach(ip, ports):
+    ping = probe.ping(ip)
+    open_ = [p for p in ports if probe.tcp(ip, p)]
+    return {"up": bool(ping or open_), "ping": ping, "ports_open": open_}
+
+
+def live(con, cfg: dict, inc, budget_s: float = 15, now: float | None = None) -> dict:
+    """Current state of the incident subject (ping/TCP, routers, APs), checks run concurrently under one deadline."""
+    now = time.time() if now is None else now
+    mac, ip, _ = _who(con, inc)
+    mt, checks = cfg["mikrotik"], {}
+    if ip:
+        ports = [
+            r[0] for r in con.execute("SELECT port FROM ports WHERE ip = ? ORDER BY last_seen DESC LIMIT 3", (ip,))
+        ]
+        checks["reach"] = lambda: _reach(ip, ports)
+    for r in mt["routers"] if mac or ip else []:
+        checks[f"router {r}"] = lambda r=r: mikrotik.host(r, mt["user"], mt["key"], mac, ip)
+    aps = (
+        []
+        if not mac
+        else [
+            r[0]
+            for r in con.execute(
+                "SELECT ap FROM wifi_clients WHERE mac = ? AND last_seen >= ?", (mac, int(now - 86400))
+            )
+            if r[0] in cfg["archer"]["hosts"] + cfg["cudy"]["hosts"]
+        ]
+    )
+    for ap in aps:
+        checks[f"ap {ap}"] = lambda ap=ap: _ap_now(cfg, ap, mac)
+    ex = ThreadPoolExecutor(max_workers=len(checks) or 1)
+    futs = {n: ex.submit(f) for n, f in checks.items()}
+    wait(futs.values(), timeout=budget_s)
+    ex.shutdown(wait=False, cancel_futures=True)  # a hung check is abandoned, not joined
+    out = {}
+    for n, f in futs.items():
+        try:
+            out[n] = f.result(timeout=0)
+        except Exception as e:  # incl. TimeoutError for a check still running
+            out[n] = {"error": type(e).__name__}
+    return {"checked_at": _iso(now, "%Y-%m-%d %H:%M:%S"), "checks": out}
+
+
+def evidence(con, cfg: dict, inc, now: float | None = None, live: dict | None = None) -> dict:
+    """Facts gathered without the model, capped at ~6000 chars of redacted JSON (oldest rows trimmed first)."""
+    now = time.time() if now is None else now
+    mac, ip, devices = _who(con, inc)
     events = _rows(
         con, "SELECT ts, source, kind, data FROM events WHERE incident_id = ? ORDER BY ts DESC LIMIT 50", inc["id"]
     )[::-1]
@@ -127,21 +248,28 @@ def evidence(con, cfg: dict, inc, now: float | None = None) -> dict:
             nvr.append({"key": r["ip"], **info})
     ev = {
         "incident": {k: inc[k] for k in ("id", "rule", "title", "count", "status")} | {"created": _iso(inc["created"])},
-        "events": [{**e, "ts": _iso(e["ts"])} for e in events],
+        "events": events,
         "devices": devices,
         "wifi_history": _wifi_history(con, now, mac or ip or "-"),
         "radio_macs": _rows(con, "SELECT radio, mac, port, first_seen, last_seen FROM radio_macs WHERE mac = ?", mac),
         "ap_health": _ap_health(con, now),
+        **_wifi_events(con, now, mac or ip or "-"),
         "outages_around": _outages(con, now, 30, inc["id"]),
         "nvr_channels": nvr,
         "ports": [r["port"] for r in _rows(con, "SELECT port FROM ports WHERE ip = ?", ip)],
     }
-    for o in ev["outages_around"]:
-        o["created"], o["last_seen"] = _iso(o["created"]), _iso(o["last_seen"])
+    if live:
+        ev["live"] = live
     while len(ai.redact(cfg, json.dumps(ev, ensure_ascii=False, default=str))) > 6000:
-        trim = next((k for k in ("events", "wifi_history", "outages_around", "ap_health") if len(ev[k]) > 1), None)
+        trim = next(
+            (k for k in ("events", "wifi_events", "wifi_history", "outages_around", "ap_health") if len(ev[k]) > 1),
+            None,
+        )
         if not trim:
-            break
+            if not ev.get("live", {}).get("checks"):
+                break
+            ev["live"]["checks"].popitem()  # live goes last
+            continue
         ev[trim].pop(0)
     return ev
 
@@ -165,6 +293,11 @@ TOOLS = {
         "Every AP/band a client was associated with, with first/last seen, by MAC or IP.",
         {"mac_or_ip": "string"},
         _wifi_history,
+    ),
+    "wifi_events": (
+        "Wi-Fi connect/disconnect events of a client (last 30, session lengths) and per-AP summary, hours <= 168.",
+        {"mac_or_ip": "string", "hours": "integer"},
+        _wifi_events,
     ),
     "ap_health": (
         "Per AP and band: clients in last 30 min vs previous 24 h; silent=true if the AP went quiet.",
@@ -225,7 +358,8 @@ def run(con, cfg: dict, inc_id: str, kind: str = "investigate", now=None, transp
     deep = kind == "deep"  # same skill and evidence as investigate, stronger model and its own cap
     model = cfg["ai"]["models"][kind]
     inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    ev = json.dumps(evidence(con, cfg, inc, now), ensure_ascii=False, default=str)
+    lv = live(con, cfg, inc) if kind in ("investigate", "deep") else None
+    ev = json.dumps(evidence(con, cfg, inc, now, lv), ensure_ascii=False, default=str)
     user = ai.redact(cfg, f"{ai._context(con, cfg, inc)}\n<evidence>{ev}</evidence>")
     if kind == "challenge":
         prev = con.execute(
