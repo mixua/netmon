@@ -90,9 +90,44 @@ def _send(cfg: dict, text: str, what: str, markup=None, reply_to: int | None = N
     return mid
 
 
+def _edit(cfg: dict, message_id: int, text: str, markup=None, chat: str | None = None):
+    """Edit a sent Telegram message: True on success (or unchanged), None on failure."""
+    text = display(cfg, text)
+    if cfg["notify"]["mode"] != "telegram":
+        log.warning("ALERT (update) %s", text)
+        return True
+    token = os.environ.get("NETMON_TELEGRAM_TOKEN")
+    chat = chat or os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
+    body = {"chat_id": chat, "message_id": message_id, "text": text[:4000]}
+    if markup:
+        body["reply_markup"] = markup
+    try:
+        httpx.post(f"https://api.telegram.org/bot{token}/editMessageText", json=body, timeout=15).raise_for_status()
+    except (httpx.HTTPError, ValueError) as e:
+        desc = ""
+        if isinstance(e, httpx.HTTPStatusError):
+            try:
+                desc = e.response.json().get("description", "")
+            except ValueError:
+                pass
+            if "not modified" in desc:
+                return True
+            desc = f" {e.response.status_code} {desc}"
+        log.error("notify edit %s failed: %s%s", message_id, type(e).__name__, desc)  # no URL: it carries the token
+        return None
+    return True
+
+
 def _keyboard(inc_id: str) -> dict:
     btn = [("✅ Мій", "mine"), ("👤 Гість", "guest"), ("🔎 Розслідувати", "inv")]
     return {"inline_keyboard": [[{"text": t, "callback_data": f"{c}:{inc_id}"} for t, c in btn]]}
+
+
+def _text(cfg: dict, inc, extra: str = "") -> str:
+    text = f"{cfg['notify'].get('prefix', '')}{inc['id']} [{inc['severity']}] {inc['title']}"
+    if inc["ai_risk"] is not None:
+        text += f"\n🤖 Ризик {inc['ai_risk']}/5: {inc['ai_summary']}\n➡️ {inc['ai_next']}\n💲${inc['ai_cost']:.4f}"
+    return text + extra
 
 
 def notify(con, cfg: dict, inc_id: str) -> None:
@@ -103,10 +138,7 @@ def notify(con, cfg: dict, inc_id: str) -> None:
         except Exception:  # AI must never block an alert
             log.exception("ai triage %s crashed", inc_id)
         inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    text = f"{cfg['notify'].get('prefix', '')}{inc['id']} [{inc['severity']}] {inc['title']}"
-    if inc["ai_risk"] is not None:
-        text += f"\n🤖 Ризик {inc['ai_risk']}/5: {inc['ai_summary']}\n➡️ {inc['ai_next']}\n💲${inc['ai_cost']:.4f}"
-    if mid := _send(cfg, text, inc_id, _keyboard(inc_id)):
+    if mid := _send(cfg, _text(cfg, inc), inc_id, _keyboard(inc_id)):
         con.execute("UPDATE incidents SET notified = 1 WHERE id = ?", (inc_id,))
         if type(mid) is int:  # lets the bot map replies/buttons back to the incident
             con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
@@ -289,21 +321,82 @@ def update_ports(con, cfg: dict, found: set[tuple[str, int]], now: float) -> lis
     return raised
 
 
+_DOWN = ("device_gone", "camera_disconnected")
+_REALERT = (3, 10)  # drops that earn a fresh message for a flapping device
+
+
+def _hm(ts) -> str:
+    return time.strftime("%H:%M", time.localtime(ts))
+
+
+def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dict, now: float) -> str | None:
+    """One accumulating incident per IP: drops are counted, later changes edit the first alert."""
+    key = f"availability:{ip}"
+    row = con.execute(
+        "SELECT id, count FROM incidents WHERE key = ? AND status = 'open' AND last_seen >= ? "
+        "ORDER BY last_seen DESC LIMIT 1",
+        (key, now - 86400),
+    ).fetchone()
+    if not row and up:
+        return None
+    was_down = (
+        bool(row)
+        and con.execute(
+            "SELECT kind FROM events WHERE incident_id = ? ORDER BY id DESC LIMIT 1", (row["id"],)
+        ).fetchone()["kind"]
+        in _DOWN
+    )
+    name = db.name_of(con, ip, _names(con, cfg))
+    inc_id, new = db.record(
+        con, source=source, kind="availability", subject=ip, data=data, severity="high",
+        title=f"Пристрій недоступний: {name}", window=86400, now=now, event_kind=kind,
+    )  # fmt: skip
+    drops = 1 if new else row["count"] + (not up and not was_down)
+    ev = con.execute("SELECT ts, kind FROM events WHERE incident_id = ? ORDER BY id", (inc_id,)).fetchall()
+    steps, state = [], False  # state changes only: (ts, is_down)
+    for e in ev:
+        if (d := e["kind"] in _DOWN) != state:
+            steps.append((e["ts"], d))
+            state = d
+    if drops >= 2:
+        title = f"Нестабільний зв'язок: {name} — {drops} обривів, зараз {'недоступний' if state else 'доступний'}"
+    elif state:
+        title = f"Пристрій недоступний: {name}"
+    else:
+        title = f"Пристрій знову доступний: {name} (був недоступний {_hm(steps[0][0])}–{_hm(steps[1][0])})"
+    con.execute("UPDATE incidents SET count = ?, title = ? WHERE id = ?", (drops, title, inc_id))
+    if new:
+        notify(con, cfg, inc_id)
+    elif state != was_down:
+        inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+        line = "\nОбриви: " + ", ".join(f"{_hm(t)} {'↓' if d else '↑'}" for t, d in steps)
+        mids = [
+            r[0] for r in con.execute("SELECT message_id FROM tg_messages WHERE incident_id = ? ORDER BY 1", (inc_id,))
+        ]
+        if state and drops in _REALERT:
+            text = _text(cfg, inc, line).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
+            if mid := _send(cfg, text, inc_id, _keyboard(inc_id), reply_to=mids[0] if mids else None):
+                if type(mid) is int:
+                    con.execute(
+                        "INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id)
+                    )
+        elif not (mids and _edit(cfg, mids[-1], _text(cfg, inc, line), _keyboard(inc_id))):
+            _send(cfg, _text(cfg, inc, line), inc_id, _keyboard(inc_id))  # nothing to edit: plain message
+    return inc_id
+
+
 def update_watch(con, cfg: dict, up: dict[str, bool], now: float) -> list[str]:
     raised, limit = [], cfg["watch_misses"]
     for ip, ok in up.items():
         row = con.execute("SELECT misses FROM watch WHERE ip = ?", (ip,)).fetchone()
         misses = row["misses"] if row else 0
-        kw = dict(source="probe", subject=ip, data={}, window=3600, now=now)
         if not ok:
             misses += 1
             if misses == limit:
-                title = f"Пристрій недоступний: {db.name_of(con, ip, _names(con, cfg))}"
-                raised.append(_raise(con, cfg, kind="device_gone", severity="high", title=title, **kw))
+                raised.append(_availability(con, cfg, ip, False, "probe", "device_gone", {}, now))
         else:
-            if misses >= limit:
-                title = f"Пристрій знову доступний: {db.name_of(con, ip, _names(con, cfg))}"
-                raised.append(_raise(con, cfg, kind="device_back", severity="low", title=title, **kw))
+            if misses >= limit and (i := _availability(con, cfg, ip, True, "probe", "device_back", {}, now)):
+                raised.append(i)
             misses = 0
         con.execute(
             "INSERT INTO watch (ip, misses, last_ok) VALUES (?, ?, ?) ON CONFLICT (ip) DO UPDATE SET"
@@ -354,13 +447,21 @@ def update_nvr(con, cfg: dict, data: dict, now: float) -> list[str]:
             title = f"Камера на каналі {n} змінила адресу: {old.get('address')} → {ch['address']}"
             raise_("camera_moved", "medium", sub, title, {"old": old.get("address"), "new": ch["address"]})
         if ch["state"] != "Connected":  # state rule: fires on first sighting too
-            cam = db.name_of(con, ch["address"], _names(con, cfg))
-            title = f"Камера на каналі {n} — {cam} — відключена від NVR: {ch['state']}"
-            raise_("camera_disconnected", "high", sub, title, {"state": ch["state"]}, 3600)
+            raised.append(
+                _availability(
+                    con,
+                    cfg,
+                    ch["address"],
+                    False,
+                    "dahua",
+                    "camera_disconnected",
+                    {"channel": n, "state": ch["state"]},
+                    now,
+                )
+            )
         elif old and old.get("state") != "Connected":
-            cam = db.name_of(con, ch["address"], _names(con, cfg))
-            title = f"Камера на каналі {n} — {cam} — знову підключена до NVR"
-            raise_("camera_reconnected", "low", sub, title, {"state": ch["state"]}, 3600)
+            if i := _availability(con, cfg, ch["address"], True, "dahua", "camera_reconnected", {"channel": n}, now):
+                raised.append(i)
         store(sub, ch)
     return raised
 

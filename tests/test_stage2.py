@@ -109,10 +109,8 @@ def test_probe_gone_back(con, monkeypatch):
     up["v"] = True
     back = pipeline.probe_once(con, CFG, T0 + 3)
     assert len(back) == 1 and pipeline.probe_once(con, CFG, T0 + 4) == []
-    assert [r["rule"] for r in con.execute("SELECT rule FROM incidents ORDER BY created, id")] == [
-        "device_gone",
-        "device_back",
-    ]
+    assert [(r["rule"], r["count"]) for r in con.execute("SELECT rule, count FROM incidents")] == [("availability", 1)]
+    assert [r["kind"] for r in con.execute("SELECT kind FROM events ORDER BY id")] == ["device_gone", "device_back"]
 
 
 def _md5u(s):
@@ -213,13 +211,10 @@ def test_update_nvr(con, monkeypatch):
     monkeypatch.setenv("NETMON_DAHUA_NVR_PASSWORD", "hunter2")
     first = pipeline.update_nvr(con, CFG, dahua.collect(CFG, nvr_transport()), T0)
     assert len(first) == 1  # only ch1 (Empty) is disconnected
-    assert con.execute("SELECT rule FROM incidents").fetchone()[0] == "camera_disconnected"
+    assert con.execute("SELECT rule FROM incidents").fetchone()[0] == "availability"
     assert pipeline.update_nvr(con, CFG, dahua.collect(CFG, nvr_transport(state="Empty")), T0 + 1)  # ch0 drops
     back = pipeline.update_nvr(con, CFG, dahua.collect(CFG, nvr_transport()), T0 + 2)
-    assert {r["rule"] for r in con.execute("SELECT rule FROM incidents")} == {
-        "camera_disconnected",
-        "camera_reconnected",
-    }
+    assert {r["kind"] for r in con.execute("SELECT kind FROM events")} >= {"camera_disconnected", "camera_reconnected"}
     assert len(back) == 2  # ch1 still disconnected + ch0 reconnected
     new = dahua.collect(CFG, nvr_transport(serial="SN2", ver="2.9"))
     pipeline.update_nvr(con, CFG, new, T0 + 3)

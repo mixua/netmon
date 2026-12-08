@@ -19,9 +19,10 @@ COMMANDS = {
     "ack": "ID — закрити інцидент; кілька: /ack 2,1 або /ack 2 1",
     "investigate": "ID — AI-розслідування (сильна модель, лише читання бази)",
     "challenge": "ID — друга думка іншої моделі щодо розслідування",
+    "deep": "ID — глибше розслідування сильнішою моделлю",
     "help": "ця довідка",
 }
-NEEDS_ID = {"show", "ack", "investigate", "challenge"}
+NEEDS_ID = {"show", "ack", "investigate", "challenge", "deep"}
 ALIASES = {"розслідуй": "investigate", "start": "help"}
 
 
@@ -35,7 +36,7 @@ def help_text(cfg: dict) -> str:
         "Команди працюють в особистому чаті з ботом і в каналі сповіщень (пишуть лише його адміни).\n"
         "Відповідь на алерт: ID можна не писати («ack», «розслідуй», «/show»).\n\n"
         "Кнопки під алертом:\n✅ Мій — це мій пристрій, закрити\n👤 Гість — гість, закрити\n"
-        "🔎 Розслідувати — запустити AI-розслідування\n\n"
+        "🔎 Розслідувати — запустити AI-розслідування\n🧠 Глибше — повторити сильнішою моделлю (під звітом)\n\n"
         "Автоматично:\n• кожен новий інцидент отримує оцінку AI (ризик 1–5, наступний крок)\n"
         "• ризик 4–5 → розслідування і друга думка без запиту\n"
         f"• бюджет AI: ${b['day']:g}/день, ${b['month']:g}/місяць, ${b['investigation']:g}/розслідування; "
@@ -60,7 +61,8 @@ def _show(con, inc_id: str) -> str:
         "SELECT kind, risk, report FROM investigations WHERE incident_id = ? ORDER BY id DESC LIMIT 1", (inc_id,)
     ).fetchone()
     if inv:
-        out.append(f"Останнє {'розслідування' if inv['kind'] == 'investigate' else 'друга думка'}:\n{inv['report']}")
+        what = {"investigate": "розслідування", "deep": "глибоке розслідування"}.get(inv["kind"], "друга думка")
+        out.append(f"Останнє {what}:\n{inv['report']}")
     return "\n".join(out)
 
 
@@ -88,8 +90,8 @@ def _alert_mid(con, inc_id: str) -> int | None:
     return con.execute("SELECT MAX(message_id) FROM tg_messages WHERE incident_id = ?", (inc_id,)).fetchone()[0]
 
 
-def _say(cfg: dict, text: str, mid: int | None = None) -> None:
-    pipeline._send(cfg, text, "bot", reply_to=mid, chat=cfg.get("reply_chat"))
+def _say(cfg: dict, text: str, mid: int | None = None, markup=None) -> None:
+    pipeline._send(cfg, text, "bot", markup, reply_to=mid, chat=cfg.get("reply_chat"))
 
 
 def investigate_post(con, cfg: dict, inc_id: str, kind: str = "investigate", mid=None, quiet=False) -> None:
@@ -100,8 +102,11 @@ def investigate_post(con, cfg: dict, inc_id: str, kind: str = "investigate", mid
         if not quiet:
             _say(cfg, "AI недоступний (вимкнено, бюджет або помилка).", mid)
         return
-    title = "🔎" if kind == "investigate" else "🧐 Друга думка"
-    _say(cfg, f"{title} {inc_id}\n{out['report']}\n💲${out['cost']:.4f}", mid)
+    title = {"investigate": "🔎", "deep": "🧠 Глибоке розслідування"}.get(kind, "🧐 Друга думка")
+    deeper = {"inline_keyboard": [[{"text": "🧠 Глибше (сильна модель)", "callback_data": f"deep:{inc_id}"}]]}
+    _say(
+        cfg, f"{title} {inc_id}\n{out['report']}\n💲${out['cost']:.4f}", mid, deeper if kind == "investigate" else None
+    )
     if kind == "investigate" and (out["risk"] or 0) >= 4:
         investigate_post(con, cfg, inc_id, "challenge", mid, quiet=True)
 
@@ -143,10 +148,10 @@ def _callback(con, cfg: dict, cb: dict) -> None:
         _call("answerCallbackQuery", {"callback_query_id": cb["id"]})
     except httpx.HTTPError as e:
         log.warning("answerCallbackQuery failed: %s", type(e).__name__)
-    if not exists or act not in ("mine", "guest", "inv"):
+    if not exists or act not in ("mine", "guest", "inv", "deep"):
         return
-    if act == "inv":
-        investigate_post(con, cfg, inc_id, mid=mid)
+    if act in ("inv", "deep"):
+        investigate_post(con, cfg, inc_id, "investigate" if act == "inv" else "deep", mid=mid)
         return
     con.execute("UPDATE incidents SET status = 'acked', resolution = ? WHERE id = ?", (act, inc_id))
     _say(cfg, f"{inc_id}: {'мій пристрій' if act == 'mine' else 'гість'}, закрито.", mid)

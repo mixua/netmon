@@ -88,6 +88,7 @@ def record(
     title: str,
     window: float,
     now: float | None = None,
+    event_kind: str | None = None,
 ) -> tuple[str, bool]:
     """Store an event and attach it to an incident; returns (incident_id, is_new).
 
@@ -115,7 +116,7 @@ def record(
             )
         con.execute(
             "INSERT INTO events (ts, source, kind, subject, data, incident_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (int(now), source, kind, subject, json.dumps(data, ensure_ascii=False), inc_id),
+            (int(now), source, event_kind or kind, subject, json.dumps(data, ensure_ascii=False), inc_id),
         )
         con.execute("COMMIT")
     except BaseException:

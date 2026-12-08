@@ -31,10 +31,9 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 | `arp_change` | MikroTik ARP | an IoT/infra/static-lease IP changes MAC |
 | `port_forward` | MikroTik NAT | a new enabled dstnat rule (high when UPnP) |
 | `iot_new_destination` | MikroTik address list | a new external address appears in the `iot_dst_list` the router fills from IoT traffic |
-| `device_gone` / `device_back` | `netsec probe` | a watched TCP port fails `watch_misses` times / answers again |
+| `availability` | `netsec probe` + Dahua NVR | one incident per device IP and outage: a watched port stops answering (`watch_misses`) or an NVR channel disconnects; later ups/drops go to the same incident (`count` = drops, 24 h window) and edit its Telegram message, with a new reply at 3 and 10 drops |
 | `device_swapped` / `camera_moved` | Dahua NVR JSON-RPC (read-only) | a channel's camera serial/MAC or address changes |
 | `firmware_changed` | Dahua NVR JSON-RPC (read-only) | NVR firmware version changes |
-| `camera_disconnected` / `camera_reconnected` | Dahua NVR JSON-RPC (read-only) | a camera channel is not connected to the NVR / is back |
 | Wi-Fi inventory | TP-Link Archer C80, Cudy APs via LuCI, `NETMON_CUDY_PASSWORD` (read-only) | which AP/band each client uses (`netsec devices`) |
 | `neighbor_extra_mac` / `neighbor_new_mac` | airOS bridge MAC table | more MACs than allowed, or a new one, behind a radio bridge |
 
@@ -105,10 +104,10 @@ the alert chat (`NETMON_TELEGRAM_CHAT_ID`). With `NETMON_TELEGRAM_OWNER_ID` set,
 taps count, and they may also come from a private chat with the bot, so the alert chat can be a channel; posts in
 that channel are commands too (only its admins can post). Being added to any other chat, or a stranger's DM, raises a
 `bot_foreign_chat` incident (chat type and name only, never the message text). Commands: `/status`, `/list`, `/show ID`, `/ack ID`, `/investigate ID`, `/challenge ID`,
-`/help`; as a reply to an alert the ID can be omitted (`ack`, `розслідуй`); IDs may be short (`1206-007`, `7`), `/ack 2,1` closes several and a bare number means `/show`.
+`/deep ID` (rerun with `ai.models.deep`, cap `ai.budget.deep`; also the 🧠 button under a report), `/help`; as a reply to an alert the ID can be omitted (`ack`, `розслідуй`); IDs may be short (`1206-007`, `7`), `/ack 2,1` closes several and a bare number means `/show`.
 
 An investigation is a model loop over read-only database tools (incident, device, ports, radio MACs, NVR, IoT
-destinations, syslog lines), at most 6 rounds and `ai.budget.investigation` USD. The report (what happened,
+destinations, syslog lines, Wi-Fi history, AP health, correlated outages) after a deterministic `<evidence>` pack is handed to the model, at most 6 rounds and `ai.budget.investigation` USD. The report (what happened,
 evidence, risk N/5, what to do) is stored, shown by `netsec show ID` and posted as a reply to the alert. Open
 incidents with triage risk >= 4 are investigated automatically, and a risk >= 4 report gets a second opinion from
 `ai.models.challenge`. The bot and the AI can only read and propose: nothing on the network is ever changed.

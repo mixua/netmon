@@ -161,6 +161,9 @@ def test_tools_are_read_only(con):
         "nvr_channels",
         "iot_destinations",
         "syslog_lines",
+        "wifi_history",
+        "ap_health",
+        "outages_around",
     }
     con.execute(
         "INSERT INTO events (ts, source, kind, subject, data) VALUES (1, 'syslog', 'k', 's', 'user Ivanov login')"
@@ -334,3 +337,62 @@ def test_foreign_chat_raises_incident(con, monkeypatch):
     ).fetchall()
     assert [(r[0], r[1]) for r in rows] == [("bot_foreign_chat:-2002", 2), ("bot_foreign_chat:6", 1)]
     assert "Strangers" in rows[0][2] and not any("secret" in t for t, _, _ in out)
+
+
+def _seed_flap(con):
+    cam, ip = "00:00:5E:00:53:20", "192.0.2.60"
+    con.execute("INSERT INTO devices VALUES (?, ?, 'cam', 1, ?, 'mikrotik')", (cam, ip, T0))
+    rows = [("192.0.2.101", f"00:00:5E:00:53:1{i}", f"192.0.2.7{i}", "5G", T0 - 7200, T0 - 3600) for i in range(3)]
+    rows += [("192.0.2.101", cam, ip, "2.4G", T0 - 7200, T0 - 3600), ("192.0.2.102", cam, ip, "2.4G", T0 - 60, T0 - 60)]
+    rows += [("192.0.2.102", "00:00:5E:00:53:30", "192.0.2.80", "5G", T0 - 7200, T0)]
+    con.executemany("INSERT INTO wifi_clients VALUES (?, ?, ?, '', ?, ?, ?)", rows)
+    kw = dict(source="probe", kind="availability", data={}, severity="high", title="t", window=60)
+    inc = db.record(con, subject=ip, now=T0 - 600, **kw)[0]
+    other = db.record(con, subject="192.0.2.61", now=T0 - 300, **kw)[0]
+    con.execute("INSERT INTO device_info VALUES ('ch0', ?, 1)", (json.dumps({"address": ip, "state": "Empty"}),))
+    return inc, other
+
+
+def test_evidence_pack(con):
+    inc, other = _seed_flap(con)
+    ev = investigate.evidence(con, CFG, con.execute("SELECT * FROM incidents WHERE id = ?", (inc,)).fetchone(), T0)
+    health = {(h["ap"], h["band"]): h["silent"] for h in ev["ap_health"]}
+    assert health[("192.0.2.101", "5G")] is True and health[("192.0.2.102", "5G")] is False
+    assert {w["ap"] for w in ev["wifi_history"]} == {"192.0.2.101", "192.0.2.102"}
+    assert [o["id"] for o in ev["outages_around"]] == [other]
+    assert ev["nvr_channels"][0]["state"] == "Empty" and len(ev["events"]) == 1
+
+
+def test_evidence_goes_to_first_message_and_deep_uses_own_model(con):
+    inc, _ = _seed_flap(con)
+    seen = []
+    cfg = {**CFG, "ai": {**CFG["ai"], "budget": {**CFG["ai"]["budget"], "deep": 0.5}}}
+    out = investigate.run(con, cfg, inc, "deep", now=T0, transport=seq([call("Ризик 2/5")], seen=seen))
+    first = seen[0]["messages"][1]["content"]
+    assert "<evidence>" in first and '"silent": true' in first and "192.0.2.101" in first
+    assert seen[0]["model"] == cfg["ai"]["models"]["deep"] and out["risk"] == 2
+    assert con.execute("SELECT kind FROM investigations").fetchone()[0] == "deep"
+
+
+def test_deep_cap_is_its_own(con):
+    inc = incident(con)
+    cfg = {**CFG, "ai": {**CFG["ai"], "budget": {"month": 10.0, "day": 5.0, "investigation": 0.01, "deep": 1.0}}}
+    seen = []
+    t = [call(tools=[("ports", {"ip": "192.0.2.50"})]), call("Ризик 2/5")]
+    investigate.run(con, cfg, inc, "deep", transport=seq(t, cost=0.02, seen=seen))
+    assert "tools" in seen[1]  # 0.02 spent is under the deep cap of 1.0, so no forced final answer
+
+
+def test_deep_callback_and_command(con, sent, monkeypatch):
+    inc = alert(con)
+    seen = []
+    real = ai.chat_tools
+    tr = seq([call("Що сталося: x\nРизик 5/5"), call("Ризик 2/5")], seen=seen)
+    monkeypatch.setattr(ai, "chat_tools", lambda *a, **k: real(*a[:5], **{**k, "transport": tr}))
+    bot.handle(con, TG, cb(f"deep:{inc}"))
+    bot.handle(con, TG, msg(f"/deep {inc}"))
+    assert [s["model"] for s in seen] == [TG["ai"]["models"]["deep"]] * 2
+    assert all(t.startswith(f"🧠 Глибоке розслідування {inc}") for t, _ in sent) and len(sent) == 2
+    assert [r[0] for r in con.execute("SELECT kind FROM investigations")] == ["deep", "deep"]  # no auto challenge
+    bot.handle(con, {**TG}, cb(f"deep:{inc}", user=99, chat=1))  # foreign chat ignored
+    assert len(sent) == 2
