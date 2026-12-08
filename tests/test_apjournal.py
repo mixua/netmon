@@ -189,3 +189,23 @@ def test_mikrotik_host_query_is_read_only_and_validated(monkeypatch):
     monkeypatch.setattr(mikrotik, "ssh", lambda *a, **k: "")
     with pytest.raises(OSError):
         mikrotik.host("192.0.2.1", "monitor", None, CAM, None)
+
+
+def test_present_snapshot_refreshes_without_event(tmp_path):
+    from netmon import config, db, pipeline
+
+    f = tmp_path / "ap.log"
+    f.write_text("1000 wlan0 PRESENT 00:00:5E:00:53:21\n")
+    cfg = {**config.DEFAULTS, "ap_journal": {"file": str(f), "ap": "10.0.0.5"}}
+    con = db.connect(":memory:")
+    pipeline.ingest_ap_events(con, cfg, 2000)
+    assert con.execute("SELECT COUNT(*) FROM wifi_events").fetchone()[0] == 0
+    assert con.execute("SELECT last_seen FROM wifi_clients WHERE mac = '00:00:5E:00:53:21'").fetchone()[0] == 1000
+
+
+def test_cudy_uptime_repeated_label():
+    from netmon.collectors import cudy
+
+    assert cudy.parse_uptime("<td>Uptime</td><td>Uptime</td> 09:11:25 09:11:25") == 9 * 3600 + 11 * 60 + 25
+    assert cudy.parse_uptime("Uptime 2 days 01:00:05") == 2 * 86400 + 3605
+    assert cudy.parse_uptime("Uptime 1d 02h 03m 04s") == 86400 + 7200 + 184

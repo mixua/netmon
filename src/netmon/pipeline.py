@@ -531,7 +531,7 @@ def update_wifi(con, seen: dict[str, list[dict]], now: float) -> None:
     )
 
 
-_AP_LINE = re.compile(r"^(\d+) \S+ (CONNECTED|DISCONNECTED) ((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})$")
+_AP_LINE = re.compile(r"^(\d+) \S+ (CONNECTED|DISCONNECTED|PRESENT) ((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})$")
 
 
 def ingest_ap_events(con, cfg: dict, now: float) -> None:
@@ -550,8 +550,11 @@ def ingest_ap_events(con, cfg: dict, now: float) -> None:
     for ln in data.decode("utf-8", "replace").splitlines():
         if m := _AP_LINE.match(ln.strip()):
             ts, ev, mac = int(m[1]), m[2], m[3].upper()
-            con.execute("INSERT OR IGNORE INTO wifi_events (ts, ap, mac, event) VALUES (?, ?, ?, ?)", (ts, ap, mac, ev))
-            if ev == "CONNECTED":
+            if ev != "PRESENT":  # PRESENT is a station snapshot: freshness only, not an event
+                con.execute(
+                    "INSERT OR IGNORE INTO wifi_events (ts, ap, mac, event) VALUES (?, ?, ?, ?)", (ts, ap, mac, ev)
+                )
+            if ev != "DISCONNECTED":
                 con.execute(
                     "INSERT INTO wifi_clients (ap, mac, ip, name, band, first_seen, last_seen)"
                     " VALUES (?, ?, '', '', '2.4G', ?, ?)"

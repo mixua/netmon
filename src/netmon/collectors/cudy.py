@@ -69,12 +69,13 @@ def login(c: httpx.Client, password: str) -> None:
 
 def parse_uptime(page: str) -> int | None:
     """Seconds from the 'Uptime' row of the status page ('1d 02h 03m 04s' or '02:03:04'), else None."""
-    m = re.search(r"Uptime\W+(.{0,40})", html.unescape(re.sub(r"<[^>]+>", " ", page)), re.S | re.I)
+    m = re.search(r"Uptime(?:\W+Uptime)?\W+(.{0,40})", html.unescape(re.sub(r"<[^>]+>", " ", page)), re.S | re.I)
     v = m.group(1) if m else ""
-    if units := re.findall(r"(\d+)\s*([dhms])", v):
+    days = int(d[1]) if (d := re.match(r"\s*(\d+)\s*d(?:ays?)?\b", v)) else 0
+    if t := re.search(r"(\d+):(\d+):(\d+)", v):
+        return days * 86400 + int(t[1]) * 3600 + int(t[2]) * 60 + int(t[3])
+    if units := re.findall(r"(\d+)\s*([dhms])\b", v):
         return sum(int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u] for n, u in units)
-    if t := re.match(r"\s*(\d+):(\d+):(\d+)", v):
-        return int(t[1]) * 3600 + int(t[2]) * 60 + int(t[3])
     return None
 
 
@@ -95,7 +96,7 @@ def collect(
                 r.raise_for_status()
                 out[ip] = parse_clients(r.text)
                 if info is not None:
-                    info[ip] = {"uptime_s": parse_uptime(c.get("/cgi-bin/luci/admin/system/status").text)}
+                    info[ip] = {"uptime_s": parse_uptime(c.get("/cgi-bin/luci/admin/system/status?detail=1").text)}
             except (httpx.HTTPError, PermissionError, ValueError) as e:
                 log.warning("cudy %s failed: %s", ip, type(e).__name__)
             finally:
