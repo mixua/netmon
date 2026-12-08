@@ -63,6 +63,28 @@ def cmd_ai_usage(con, a, cfg):
     )
 
 
+def cmd_ai_smoke(con, a, cfg):
+    """One tiny real call per configured model (tools attached where used with tools); run before a deploy."""
+    if not ai.enabled(cfg):
+        sys.exit(2)
+    from . import investigate
+
+    models = cfg["ai"]["models"]
+    with_tools = {models.get(k) for k in ("investigate", "deep", "fallback")}
+    bad = False
+    for m in dict.fromkeys(filter(None, models.values())):
+        msgs = [{"role": "system", "content": "Reply with OK."}, {"role": "user", "content": "ping"}]
+        try:
+            _, cost = ai.chat_tools(cfg, m, msgs, investigate.SCHEMAS if m in with_tools else None, 16)
+            ai.record_usage(con, "smoke", None, m, cost, time.time())
+            print(f"OK {m} ${cost:.4f}")
+        except ai.AIError as e:
+            bad = True
+            print(f"FAIL {m} {e}")
+    if bad:
+        sys.exit(1)
+
+
 def cmd_ack(con, a, cfg):
     n = con.execute("UPDATE incidents SET status = 'acked' WHERE id = ?", (a.id.upper(),)).rowcount
     print("ok" if n else f"no incident {a.id}")
@@ -160,6 +182,7 @@ def main(argv=None):
         s.add_argument("id")
         s.set_defaults(fn=fn)
     sub.add_parser("ai-usage", help="AI spend vs budget").set_defaults(fn=cmd_ai_usage)
+    sub.add_parser("ai-smoke", help="one tiny call per AI model (pre-deploy check)").set_defaults(fn=cmd_ai_smoke)
     sub.add_parser("devices").set_defaults(fn=cmd_devices)
     sub.add_parser("collect", help="one collector pass (timer)").set_defaults(fn=cmd_collect)
     sub.add_parser("probe", help="reachability probe of watched devices (timer)").set_defaults(fn=cmd_probe)

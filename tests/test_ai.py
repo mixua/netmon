@@ -11,7 +11,7 @@ CFG = {
     **config.DEFAULTS,
     "home_net": "192.0.2.0/24",
     "zones": {"iot": ["192.0.2.20"], "infra": []},
-    "ai": {**config.DEFAULTS["ai"], "enabled": True, "redact": ["Ivanov", "Iv"]},
+    "ai": {**config.DEFAULTS["ai"], "enabled": True, "redact": ["Ivanov", "Iv"], "retry_delay": 0},
     "notify": {"mode": "log", "prefix": ""},
 }
 REPLY = {"risk": 4, "summary": "Новий пристрій.", "next_step": "Перевірити MAC."}

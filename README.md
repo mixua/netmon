@@ -67,6 +67,10 @@ Secrets come from the environment, see [.env.example](.env.example).
 Docker (host networking, `NET_RAW`/`NET_ADMIN` only, non-root): see
 [docker-compose.example.yml](docker-compose.example.yml).
 
+Before restarting the containers on a new image, check that every configured AI model answers (one tiny call each,
+needs `ai.enabled` and the key; exit 1 if any fails):
+`docker run --rm ... netmon netsec ai-smoke`.
+
 Without Docker: `python3 -m venv /opt/netmon && /opt/netmon/bin/pip install .` and the systemd units in
 [deploy/](deploy/).
 

@@ -118,8 +118,12 @@ def _edit(cfg: dict, message_id: int, text: str, markup=None, chat: str | None =
     return True
 
 
-def _keyboard(inc_id: str) -> dict:
-    btn = [("✅ Мій", "mine"), ("👤 Гість", "guest"), ("🔎 Розслідувати", "inv")]
+def _keyboard(inc_id: str, rule: str | None = None) -> dict:
+    btn = [
+        ("✅ Ок", "ok") if rule == "availability" else ("✅ Мій", "mine"),
+        ("👤 Гість", "guest"),
+        ("🔎 Розслідувати", "inv"),
+    ]
     return {"inline_keyboard": [[{"text": t, "callback_data": f"{c}:{inc_id}"} for t, c in btn]]}
 
 
@@ -138,7 +142,7 @@ def notify(con, cfg: dict, inc_id: str) -> None:
         except Exception:  # AI must never block an alert
             log.exception("ai triage %s crashed", inc_id)
         inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    if mid := _send(cfg, _text(cfg, inc), inc_id, _keyboard(inc_id)):
+    if mid := _send(cfg, _text(cfg, inc), inc_id, _keyboard(inc_id, inc["rule"])):
         con.execute("UPDATE incidents SET notified = 1 WHERE id = ?", (inc_id,))
         if type(mid) is int:  # lets the bot map replies/buttons back to the incident
             con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
@@ -375,13 +379,13 @@ def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dic
         ]
         if state and drops in _REALERT:
             text = _text(cfg, inc, line).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
-            if mid := _send(cfg, text, inc_id, _keyboard(inc_id), reply_to=mids[0] if mids else None):
+            if mid := _send(cfg, text, inc_id, _keyboard(inc_id, inc["rule"]), reply_to=mids[0] if mids else None):
                 if type(mid) is int:
                     con.execute(
                         "INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id)
                     )
-        elif not (mids and _edit(cfg, mids[-1], _text(cfg, inc, line), _keyboard(inc_id))):
-            _send(cfg, _text(cfg, inc, line), inc_id, _keyboard(inc_id))  # nothing to edit: plain message
+        elif not (mids and _edit(cfg, mids[-1], _text(cfg, inc, line), _keyboard(inc_id, inc["rule"]))):
+            _send(cfg, _text(cfg, inc, line), inc_id, _keyboard(inc_id, inc["rule"]))  # nothing to edit: plain message
     return inc_id
 
 

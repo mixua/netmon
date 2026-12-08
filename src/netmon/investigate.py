@@ -12,6 +12,7 @@ from .collectors import archer, cudy, mikrotik, probe
 
 log = logging.getLogger("netmon")
 MAX_ROUNDS = 6
+last_error: str | None = None  # why the latest run() returned None
 _RISK = re.compile(r"Ризик\s*(\d)\s*/\s*5")
 
 
@@ -352,7 +353,9 @@ def _parse(text: str) -> int | None:
 
 def run(con, cfg: dict, inc_id: str, kind: str = "investigate", now=None, transport=None, notice=None) -> dict | None:
     """Investigate or challenge an incident and store the report; None when AI is off or fails at once."""
+    global last_error
     if not ai.enabled(cfg):
+        last_error = "вимкнено"
         return None
     now = time.time() if now is None else now
     deep = kind == "deep"  # same skill and evidence as investigate, stronger model and its own cap
@@ -371,37 +374,50 @@ def run(con, cfg: dict, inc_id: str, kind: str = "investigate", now=None, transp
         {"role": "system", "content": ai.load_skill("investigate" if deep else kind)},
         {"role": "user", "content": user},
     ]
-    cap, total, text = cfg["ai"]["budget"]["deep" if deep else "investigation"], 0.0, ""
-    try:
-        for rnd in range(MAX_ROUNDS + 1):
-            ai.check_budget(con, cfg, now)
-            final = kind == "challenge" or rnd == MAX_ROUNDS or total >= cap
-            if final and rnd:
-                msgs.append({"role": "user", "content": "Ліміт вичерпано. Дай остаточну відповідь без інструментів."})
-            msg, cost = ai.chat_tools(cfg, model, msgs, None if final else SCHEMAS, 1200, transport)
-            ai.record_usage(con, kind, inc_id, model, cost, now)
-            total += cost
-            calls = None if final else msg.get("tool_calls")
-            if not calls:
-                text = msg.get("content") or ""
+    cap = cfg["ai"]["budget"]["deep" if deep else "investigation"]
+    fb = cfg["ai"]["models"].get("fallback")
+    models = [model, *([fb] if fb and fb != model else [])]
+    base = msgs
+    for model in models:
+        msgs, total, text = list(base), 0.0, ""
+        try:
+            for rnd in range(MAX_ROUNDS + 1):
+                ai.check_budget(con, cfg, now)
+                final = kind == "challenge" or rnd == MAX_ROUNDS or total >= cap
+                if final and rnd:
+                    msgs.append(
+                        {"role": "user", "content": "Ліміт вичерпано. Дай остаточну відповідь без інструментів."}
+                    )
+                msg, cost = ai.chat_tools(cfg, model, msgs, None if final else SCHEMAS, 1200, transport)
+                ai.record_usage(con, kind, inc_id, model, cost, now)
+                total += cost
+                calls = None if final else msg.get("tool_calls")
+                if not calls:
+                    text = msg.get("content") or ""
+                    break
+                msgs.append(msg)
+                for c in calls:
+                    try:
+                        args = json.loads(c["function"].get("arguments") or "{}")
+                    except ValueError:
+                        args = {}
+                    out = run_tool(con, cfg, c["function"]["name"], args if isinstance(args, dict) else {}, now)
+                    msgs.append({"role": "tool", "tool_call_id": c["id"], "content": out})
+            if total >= cap:
+                text += "\n(Звіт обмежено лімітом вартості розслідування.)"
+            break
+        except ai.AIError as e:
+            log.warning("ai %s %s stopped (%s): %s", kind, inc_id, model, e)
+            if e.notice and notice:
+                notice(e.notice)
+            if total:
+                text = "(Розслідування перервано, звіт неповний.)"
                 break
-            msgs.append(msg)
-            for c in calls:
-                try:
-                    args = json.loads(c["function"].get("arguments") or "{}")
-                except ValueError:
-                    args = {}
-                out = run_tool(con, cfg, c["function"]["name"], args if isinstance(args, dict) else {}, now)
-                msgs.append({"role": "tool", "tool_call_id": c["id"], "content": out})
-        if total >= cap:
-            text += "\n(Звіт обмежено лімітом вартості розслідування.)"
-    except ai.AIError as e:
-        log.warning("ai %s %s stopped: %s", kind, inc_id, e)
-        if e.notice and notice:
-            notice(e.notice)
-        if not total:
-            return None
-        text = "(Розслідування перервано, звіт неповний.)"
+            budget = str(e) == "budget"
+            if budget or model == models[-1]:  # nothing spent: only a model switch can help
+                last_error = "бюджет" if budget else str(e)
+                return None
+    last_error = None
     risk = _parse(text)
     con.execute(
         "INSERT INTO investigations (incident_id, ts, kind, model, report, risk, cost) VALUES (?, ?, ?, ?, ?, ?, ?)",

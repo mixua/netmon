@@ -47,6 +47,8 @@ def test_flap_one_incident_one_message(con, tg):
     assert [c[0] for c in tg] == ["sendMessage", "editMessageText", "editMessageText"]
     assert tg[1][1]["message_id"] == 101 and "Обриви:" in tg[2][1]["text"] and "reply_markup" in tg[2][1]
     assert con.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 5
+    for _, p in tg:  # alert and edits all carry "Ок", not "Мій"
+        assert p["reply_markup"]["inline_keyboard"][0][0]["callback_data"].startswith("ok:")
 
 
 def test_up_without_down_records_nothing(con, tg):

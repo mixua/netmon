@@ -1,5 +1,6 @@
 """AI layer: OpenRouter client, budget guard, pseudonymisation, incident triage. Never required by the core."""
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -29,6 +30,42 @@ def enabled(cfg: dict) -> bool:
     return bool(cfg["ai"]["enabled"] and os.environ.get("NETMON_OPENROUTER_KEY"))
 
 
+_TRANSIENT = {408, 409, 425, 429, 500, 502, 503, 504, *range(520, 530)}
+_ATTEMPTS = 3
+
+
+def _http_error(r: httpx.Response) -> str:
+    try:
+        msg = str(r.json()["error"]["message"])[:150]  # provider text only: no URL, headers or key
+    except (ValueError, KeyError, TypeError):
+        msg = ""
+    return f"HTTP {r.status_code}: {msg}" if msg else f"HTTP {r.status_code}"
+
+
+def _post(c: httpx.Client, cfg: dict, body: dict, hdr: dict) -> httpx.Response:
+    """POST with retries on transient failures; raises AIError with a secret-free reason."""
+    for attempt in range(1, _ATTEMPTS + 1):
+        wait = cfg["ai"].get("retry_delay", 2.0) * attempt
+        try:
+            r = c.post(API, json=body, headers=hdr)
+            if r.status_code == 400 and "reasoning is mandatory" in r.text.lower():  # some models can't turn it off
+                body.update(reasoning={"effort": "low", "exclude": True}, max_tokens=body["max_tokens"] + 3000)
+                r = c.post(API, json=body, headers=hdr)
+        except httpx.TransportError as e:
+            err = type(e).__name__
+        else:
+            if r.is_success:
+                return r
+            err = _http_error(r)
+            if r.status_code not in _TRANSIENT:
+                raise AIError(err)
+            with contextlib.suppress(KeyError, ValueError):
+                wait = min(float(r.headers["retry-after"]), 10)
+        if attempt == _ATTEMPTS:
+            raise AIError(err)
+        time.sleep(wait)
+
+
 def chat_tools(cfg: dict, model: str, messages: list, tools: list | None, max_tokens: int = 1500, transport=None):
     """One OpenAI-style completion; returns (assistant message dict, cost)."""
     key = os.environ.get("NETMON_OPENROUTER_KEY")
@@ -47,13 +84,7 @@ def chat_tools(cfg: dict, model: str, messages: list, tools: list | None, max_to
         body["tools"] = tools
     try:
         with httpx.Client(transport=transport, timeout=cfg["ai"]["timeout"]) as c:
-            hdr = {"Authorization": f"Bearer {key}", "X-Title": "netmon"}
-            r = c.post(API, json=body, headers=hdr)
-            if r.status_code == 400 and "reasoning is mandatory" in r.text.lower():  # some models can't turn it off
-                body.update(reasoning={"effort": "low", "exclude": True}, max_tokens=max_tokens + 3000)
-                r = c.post(API, json=body, headers=hdr)
-            r.raise_for_status()
-            resp = r.json()
+            resp = _post(c, cfg, body, {"Authorization": f"Bearer {key}", "X-Title": "netmon"}).json()
         msg = resp["choices"][0]["message"]
         cost = (resp.get("usage") or {}).get("cost")
         cost = float(cost) if cost is not None else float(cfg["ai"]["budget"]["investigation"])  # unknown: pessimistic

@@ -100,7 +100,8 @@ def investigate_post(con, cfg: dict, inc_id: str, kind: str = "investigate", mid
     out = investigate.run(con, cfg, inc_id, kind, notice=lambda t: _say(cfg, t))
     if not out:
         if not quiet:
-            _say(cfg, "AI недоступний (вимкнено, бюджет або помилка).", mid)
+            err = investigate.last_error or "вимкнено або вичерпано бюджет"
+            _say(cfg, f"AI недоступний: {err}. Спробуйте ще раз пізніше.", mid)
         return
     title = {"investigate": "🔎", "deep": "🧠 Глибоке розслідування"}.get(kind, "🧐 Друга думка")
     deeper = {"inline_keyboard": [[{"text": "🧠 Глибше (сильна модель)", "callback_data": f"deep:{inc_id}"}]]}
@@ -148,13 +149,14 @@ def _callback(con, cfg: dict, cb: dict) -> None:
         _call("answerCallbackQuery", {"callback_query_id": cb["id"]})
     except httpx.HTTPError as e:
         log.warning("answerCallbackQuery failed: %s", type(e).__name__)
-    if not exists or act not in ("mine", "guest", "inv", "deep"):
+    if not exists or act not in ("mine", "ok", "guest", "inv", "deep"):
         return
     if act in ("inv", "deep"):
         investigate_post(con, cfg, inc_id, "investigate" if act == "inv" else "deep", mid=mid)
         return
     con.execute("UPDATE incidents SET status = 'acked', resolution = ? WHERE id = ?", (act, inc_id))
-    _say(cfg, f"{inc_id}: {'мій пристрій' if act == 'mine' else 'гість'}, закрито.", mid)
+    who = {"mine": "мій пристрій", "ok": "ок"}.get(act, "гість")
+    _say(cfg, f"{inc_id}: {who}, закрито.", mid)
 
 
 def find_id(con, text: str) -> str | None:
