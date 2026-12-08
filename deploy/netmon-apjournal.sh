@@ -17,7 +17,7 @@ journalctl -t wpa_supplicant -t hostapd -o short-unix --no-pager -q --cursor-fil
 
 # current stations (PRESENT) keep long-lived clients fresh between (re)connects
 for ifc in $(iw dev 2>/dev/null | awk '/Interface/{print $2}') $(ls /run/wpa_supplicant 2>/dev/null); do
-  { wpa_cli -i "$ifc" all_sta 2>/dev/null || true; } | awk -v t="$(date +%s)" -v i="$ifc" '/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/ { printf "%d %s PRESENT %s\n", t, i, toupper($1) }'
+  { wpa_cli -i "$ifc" all_sta 2>/dev/null || true; } | awk -v t="$(date +%s)" -v i="$ifc" 'length($1) == 17 && $1 ~ /^[0-9a-fA-F:]+$/ { printf "%d %s PRESENT %s\n", t, i, toupper($1) }'
 done | sort -u -k4,4 >>"$OUT"
 
 # trim in 5000-line steps so the reader's byte offset is always past the new end of file
