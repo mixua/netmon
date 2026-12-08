@@ -333,6 +333,27 @@ def _hm(ts) -> str:
     return time.strftime("%H:%M", time.localtime(ts))
 
 
+def _timeline(steps) -> str:
+    """'HH:MM ↓, HH:MM ↑' for (ts, is_down) steps; a date is added when they span several days."""
+    day = lambda t: time.strftime("%d.%m", time.localtime(t))  # noqa: E731
+    multi = len({day(t) for t, _ in steps}) > 1
+    out, last = [], None
+    for t, d in steps:
+        out.append(f"{day(t) + ' ' if multi and day(t) != last else ''}{_hm(t)} {'↓' if d else '↑'}")
+        last = day(t)
+    return ", ".join(out)
+
+
+def _steps(ev) -> tuple[list, bool]:
+    """State changes only: ([(ts, is_down)], down now) from rows with ts and kind."""
+    steps, state = [], False
+    for e in ev:
+        if (d := e["kind"] in _DOWN) != state:
+            steps.append((e["ts"], d))
+            state = d
+    return steps, state
+
+
 def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dict, now: float) -> str | None:
     """One accumulating incident per IP: drops are counted, later changes edit the first alert."""
     key = f"availability:{ip}"
@@ -357,11 +378,7 @@ def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dic
     )  # fmt: skip
     drops = 1 if new else row["count"] + (not up and not was_down)
     ev = con.execute("SELECT ts, kind FROM events WHERE incident_id = ? ORDER BY id", (inc_id,)).fetchall()
-    steps, state = [], False  # state changes only: (ts, is_down)
-    for e in ev:
-        if (d := e["kind"] in _DOWN) != state:
-            steps.append((e["ts"], d))
-            state = d
+    steps, state = _steps(ev)
     if drops >= 2:
         title = f"Нестабільний зв'язок: {name} — {drops} обривів, зараз {'недоступний' if state else 'доступний'}"
     elif state:
@@ -373,7 +390,7 @@ def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dic
         notify(con, cfg, inc_id)
     elif state != was_down:
         inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-        line = "\nОбриви: " + ", ".join(f"{_hm(t)} {'↓' if d else '↑'}" for t, d in steps)
+        line = "\nОбриви: " + _timeline(steps)
         mids = [
             r[0] for r in con.execute("SELECT message_id FROM tg_messages WHERE incident_id = ? ORDER BY 1", (inc_id,))
         ]

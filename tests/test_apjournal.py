@@ -4,7 +4,7 @@ import threading
 import time
 
 import pytest
-from test_bot import CFG, _seed_flap
+from test_bot import CFG, _seed_flap, call, seq
 from test_netmon import T0 as _T0
 
 from netmon import config, db, investigate, pipeline
@@ -80,16 +80,20 @@ def _flapping(con):
     ev = [(T0 - 3000 + i * 100, AP, CAM, "CONNECTED" if i % 2 == 0 else "DISCONNECTED") for i in range(12)]
     ev += [(T0 - 500, AP, MAC2, "CONNECTED")]  # another client, must not show up
     con.executemany("INSERT INTO wifi_events VALUES (?, ?, ?, ?)", ev)
+    for t, k in ((T0 - 2500, "device_gone"), (T0 - 2000, "device_back")):  # drop and recovery inside the events
+        con.execute(
+            "INSERT INTO events (ts, source, kind, subject, incident_id) VALUES (?, 'probe', ?, 's', ?)", (t, k, inc)
+        )
     return con.execute("SELECT * FROM incidents WHERE id = ?", (inc,)).fetchone()
 
 
 def test_evidence_wifi_events_summary_and_iso(con):
     inc = _flapping(con)
     ev = investigate.evidence(con, CFG, inc, T0)
-    assert ev["wifi_summary"] == f"6 sessions on AP {AP} in 24h, median 1m40s"
-    assert len(ev["wifi_events"]) == 12 and {e["ap"] for e in ev["wifi_events"]} == {AP}
-    assert ev["wifi_events"][1]["session"] == "1m40s" and "session" not in ev["wifi_events"][0]
-    assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", ev["wifi_events"][0]["ts"])
+    assert ev["wifi_summary_24h"].startswith(f"фон за 24 год: 6 сесій на AP {AP}, медіана 1m40s")
+    assert len(ev["wifi_near"]) == 12 and {e["ap"] for e in ev["wifi_near"]} == {AP}
+    assert ev["wifi_near"][1]["session"] == "1m40s" and "session" not in ev["wifi_near"][0]
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", ev["wifi_near"][0]["ts"])
     con.execute("INSERT INTO radio_macs VALUES ('192.0.2.40', ?, 'ath0', ?, ?)", (CAM, T0 - 5000, T0 - 4000))
     ev = investigate.evidence(con, CFG, inc, T0)
     assert not re.search(r'"(ts|created|\w*_seen)": \d{9,}', json.dumps(ev))
@@ -209,3 +213,85 @@ def test_cudy_uptime_repeated_label():
     assert cudy.parse_uptime("<td>Uptime</td><td>Uptime</td> 09:11:25 09:11:25") == 9 * 3600 + 11 * 60 + 25
     assert cudy.parse_uptime("Uptime 2 days 01:00:05") == 2 * 86400 + 3605
     assert cudy.parse_uptime("Uptime 1d 02h 03m 04s") == 86400 + 7200 + 184
+
+
+def _polled(con, ago, rows):
+    """wifi_clients rows (ap, band, mac, age of last_seen before the poll); poll time = T0 - ago."""
+    con.execute("DELETE FROM wifi_clients")
+    con.executemany(
+        "INSERT INTO wifi_clients VALUES (?, ?, '', '', ?, ?, ?)",
+        [(ap, mac, band, T0 - ago - 9e4, T0 - ago - age) for ap, band, mac, age in rows],
+    )
+
+
+def test_ap_health_hourly_poll_not_silent_and_stale(con):
+    quiet = [("192.0.2.101", "5G", f"00:00:5E:00:53:1{i}", 3600) for i in range(3)]
+    live = [("192.0.2.102", "5G", "00:00:5E:00:53:30", 0)]
+    _polled(con, 57 * 60, [(a, b, m, 30) for a, b, m, _ in quiet] + live)  # 30 s before the poll
+    h = investigate._ap_health(con, T0)
+    assert not any(r["silent"] or "stale" in r for r in h) and h[0]["polled_at"] == investigate._iso(
+        T0 - 57 * 60, "%Y-%m-%dT%H:%M"
+    )
+    _polled(con, 3 * 3600, quiet + live)  # AP .101 lost clients an hour before an old poll
+    h = investigate._ap_health(con, T0)
+    assert all(r["stale"] and not r["silent"] and r["age"] == "3h00m" for r in h)
+    _polled(con, 600, quiet + live)  # fresh poll, .101 clients gone for an hour: really silent
+    assert {r["ap"]: r["silent"] for r in investigate._ap_health(con, T0)} == {
+        "192.0.2.101": True,
+        "192.0.2.102": False,
+    }
+    assert (
+        investigate._ap_health(con, T0, journal_ap="192.0.2.101")[0]["silent"] is False
+    )  # own poll time: it is itself the latest
+
+
+def test_timeline_matches_telegram_and_spans_midnight(con):
+    base = time.mktime((2026, 1, 8, 21, 15, 0, 0, 0, -1))
+    inc = db.record(con, subject="192.0.2.60", source="probe", kind="availability", data={}, severity="high",
+                    title="t", window=86400, now=base)[0]  # fmt: skip
+    con.execute("DELETE FROM events")
+    for dt, k in ((0, "device_gone"), (300, "device_back"), (3300, "device_gone"), (13200 + 300, "device_back")):
+        con.execute(
+            "INSERT INTO events (ts, source, kind, subject, incident_id) VALUES (?, 'probe', ?, 's', ?)",
+            (base + dt, k, inc),
+        )
+    con.execute("UPDATE incidents SET count = 2 WHERE id = ?", (inc,))
+    row = con.execute("SELECT * FROM incidents WHERE id = ?", (inc,)).fetchone()
+    ev = investigate.evidence(con, CFG, row, base + 20000)
+    assert next(iter(ev)) == "timeline" and ev["drops"] == 2 and ev["down_now"] is False
+    assert ev["timeline"] == "08.01 21:15 ↓, 21:20 ↑, 22:10 ↓, 09.01 01:00 ↑"
+    steps, _ = pipeline._steps(con.execute("SELECT ts, kind FROM events ORDER BY id").fetchall())
+    assert "Обриви: " + ev["timeline"] == "Обриви: " + pipeline._timeline(steps)
+    assert pipeline._timeline(steps[:2]) == "21:15 ↓, 21:20 ↑"  # one day: no dates
+
+
+def test_wifi_near_vs_background(con):
+    inc = _flapping(con)  # drop T0-2500, recovery T0-2000; session events T0-3000..T0-1900
+    con.executemany(
+        "INSERT INTO wifi_events VALUES (?, ?, ?, ?)",
+        [(T0 - 20000, AP, CAM, "CONNECTED"), (T0 - 19900, AP, CAM, "DISCONNECTED")],  # old night session
+    )
+    ev = investigate.evidence(con, CFG, inc, T0)
+    assert len(ev["wifi_near"]) == 12 and "wifi_near_note" not in ev
+    assert (
+        ev["wifi_summary_24h"].startswith(f"фон за 24 год: 7 сесій на AP {AP}")
+        and "найближча" in ev["wifi_summary_24h"]
+    )
+    con.execute("DELETE FROM wifi_events WHERE ts >= ?", (T0 - 5000,))
+    ev = investigate.evidence(con, CFG, inc, T0)
+    assert ev["wifi_near"] == [] and ev["wifi_near_note"] == "у ±60 хв навколо обривів подій Wi-Fi немає"
+    assert ev["wifi_summary_24h"].startswith("фон за 24 год: 1 сесій")
+
+
+def test_run_ingests_journal_and_survives_failure(con, monkeypatch):
+    inc, _ = _seed_flap(con)
+    calls = []
+    monkeypatch.setattr(pipeline, "ingest_ap_events", lambda c, cfg, now: calls.append(now))
+    investigate.run(con, CFG, inc, "challenge", now=T0, transport=seq([call("Ризик 2/5")]))
+    assert calls == [T0]
+
+    def boom(*a):
+        raise OSError("disk")
+
+    monkeypatch.setattr(pipeline, "ingest_ap_events", boom)
+    assert investigate.run(con, CFG, inc, "challenge", now=T0, transport=seq([call("Ризик 3/5")]))["risk"] == 3

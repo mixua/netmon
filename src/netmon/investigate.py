@@ -7,7 +7,7 @@ import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from . import ai
+from . import ai, pipeline
 from .collectors import archer, cudy, mikrotik, probe
 
 log = logging.getLogger("netmon")
@@ -82,18 +82,29 @@ def _wifi_history(con, now, mac_or_ip=None, **kw):
     return rows
 
 
-def _ap_health(con, now, **kw):
-    """Per AP+band: clients seen in the last 30 min vs the previous 24 h; silent = radio went quiet."""
-    rows = _rows(
-        con,
-        "SELECT ap, band, COUNT(DISTINCT CASE WHEN last_seen >= ? THEN mac END) AS recent,"
-        " COUNT(DISTINCT CASE WHEN last_seen < ? THEN mac END) AS previous FROM wifi_clients"
-        " WHERE last_seen >= ? GROUP BY ap, band ORDER BY ap, band",
-        now - 1800,
-        now - 1800,
-        now - 86400,
-    )
-    return [{**r, "silent": r["recent"] == 0 and r["previous"] >= 3} for r in rows]
+def _ap_health(con, now, journal_ap=None, **kw):
+    """Per AP+band: clients within 10 min of the last poll vs the 24 h before; silent = radio went quiet.
+
+    Poll time is global (all APs are polled together), the journal AP has its own; a poll >= 2 h old is `stale`."""
+    last = dict(con.execute("SELECT ap, MAX(last_seen) FROM wifi_clients GROUP BY ap").fetchall())
+    glob = max(last.values(), default=0)
+    out: dict = {}
+    for r in con.execute("SELECT ap, band, mac, last_seen FROM wifi_clients WHERE last_seen >= ?", (now - 2 * 86400,)):
+        p = last[r["ap"]] if r["ap"] == journal_ap else glob
+        h = out.setdefault((r["ap"], r["band"]), {"p": p, "recent": set(), "previous": set()})
+        if r["last_seen"] >= p - 600:
+            h["recent"].add(r["mac"])
+        elif r["last_seen"] >= p - 86400:
+            h["previous"].add(r["mac"])
+    res = []
+    for (ap, band), h in sorted(out.items()):
+        rec, prev, stale = len(h["recent"]), len(h["previous"]), now - h["p"] >= 7200
+        res.append(
+            {"ap": ap, "band": band, "recent": rec, "previous": prev, "polled_at": _iso(h["p"], "%Y-%m-%dT%H:%M")}
+            | ({"stale": True, "age": _dur(now - h["p"])} if stale else {})
+            | {"silent": rec == 0 and prev >= 3 and not stale}
+        )
+    return res
 
 
 def _outages(con, now, minutes=30, id=None, **kw):
@@ -132,11 +143,8 @@ def _sessions(rows):
     return out
 
 
-def _wifi_events(con, now, mac_or_ip=None, hours=24, **kw):
-    """Last 30 association events of a client (session length on disconnects) and a per-AP summary of `hours`."""
-    q = str(mac_or_ip or next(iter(kw.values()), ""))
-    hours = min(max(int(hours), 1), 168)
-    macs = [
+def _macs(con, q):
+    return [
         r[0]
         for r in con.execute(
             "SELECT mac FROM wifi_clients WHERE mac = ? OR ip = ?"
@@ -144,6 +152,58 @@ def _wifi_events(con, now, mac_or_ip=None, hours=24, **kw):
             (q.upper(), q, q.upper(), q),
         )
     ]
+
+
+def _wifi_near(con, now, q, times):
+    """Events within +-60 min of drop/recovery `times` (with session lengths) and a 24 h background summary."""
+    macs = _macs(con, q)
+    marks = ",".join("?" * len(macs))
+    rows = [
+        dict(r)
+        for r in con.execute(
+            f"SELECT ts, ap, mac, event FROM wifi_events WHERE mac IN ({marks}) AND ts >= ? ORDER BY ts",
+            (*macs, int(min([now - 86400, *times]) - 86400)),
+        )
+    ]
+    took = {id(r): d for r, d in _sessions(rows)}
+    near = [r for r in rows if any(abs(r["ts"] - t) <= 3600 for t in times)]
+    per_ap: dict = {}
+    for r, d in _sessions([r for r in rows if r["ts"] >= now - 86400]):
+        per_ap.setdefault(r["ap"], []).append(d)
+    closest = min((r["ts"] for r, _ in _sessions(rows) if r["ts"] >= now - 86400 and times), default=None,
+                  key=lambda t: min(abs(t - x) for x in times))  # fmt: skip
+    summary = "; ".join(f"{len(d)} сесій на AP {ap}, медіана {_dur(statistics.median(d))}" for ap, d in per_ap.items())
+    near_s = f"; найближча до обривів сесія: {_iso(closest, '%H:%M')}" if closest else ""
+    out = {
+        "wifi_near": [
+            {"ts": _iso(r["ts"], "%Y-%m-%d %H:%M:%S"), "ap": r["ap"], "event": r["event"]}
+            | ({"session": _dur(took[id(r)])} if id(r) in took else {})
+            for r in near
+        ],
+        "wifi_summary_24h": "фон за 24 год: " + (summary or "сесій немає") + near_s,
+    }
+    if not near:
+        out["wifi_near_note"] = "у ±60 хв навколо обривів подій Wi-Fi немає"
+    return out
+
+
+def _timeline(con, inc, now):
+    """Precomputed incident timeline (same text as the Telegram 'Обриви:' line) and the times of its state changes."""
+    if inc["rule"] != "availability":
+        return {
+            "timeline": f"перша поява {_iso(inc['created'])}, остання {_iso(inc['last_seen'])}, подій {inc['count']}"
+        }, [inc["created"], inc["last_seen"]]
+    steps, down = pipeline._steps(
+        con.execute("SELECT ts, kind FROM events WHERE incident_id = ? ORDER BY id", (inc["id"],)).fetchall()
+    )
+    return {"timeline": pipeline._timeline(steps), "drops": inc["count"], "down_now": down}, [t for t, _ in steps]
+
+
+def _wifi_events(con, now, mac_or_ip=None, hours=24, **kw):
+    """Last 30 association events of a client (session length on disconnects) and a per-AP summary of `hours`."""
+    q = str(mac_or_ip or next(iter(kw.values()), ""))
+    hours = min(max(int(hours), 1), 168)
+    macs = _macs(con, q)
     marks = ",".join("?" * len(macs))
     sql = f"SELECT ts, ap, mac, event FROM wifi_events WHERE mac IN ({marks}) AND ts >= ? ORDER BY ts"
     rows = [dict(r) for r in con.execute(sql, (*macs, int(now - hours * 3600)))]
@@ -247,14 +307,16 @@ def evidence(con, cfg: dict, inc, now: float | None = None, live: dict | None = 
         info = json.loads(r["info"])
         if ip and info.get("address") == ip:
             nvr.append({"key": r["ip"], **info})
+    tl, times = _timeline(con, inc, now)
     ev = {
+        **tl,
         "incident": {k: inc[k] for k in ("id", "rule", "title", "count", "status")} | {"created": _iso(inc["created"])},
         "events": events,
         "devices": devices,
         "wifi_history": _wifi_history(con, now, mac or ip or "-"),
         "radio_macs": _rows(con, "SELECT radio, mac, port, first_seen, last_seen FROM radio_macs WHERE mac = ?", mac),
-        "ap_health": _ap_health(con, now),
-        **_wifi_events(con, now, mac or ip or "-"),
+        "ap_health": _ap_health(con, now, cfg["ap_journal"]["ap"]),
+        **_wifi_near(con, now, mac or ip or "-", times),
         "outages_around": _outages(con, now, 30, inc["id"]),
         "nvr_channels": nvr,
         "ports": [r["port"] for r in _rows(con, "SELECT port FROM ports WHERE ip = ?", ip)],
@@ -263,7 +325,7 @@ def evidence(con, cfg: dict, inc, now: float | None = None, live: dict | None = 
         ev["live"] = live
     while len(ai.redact(cfg, json.dumps(ev, ensure_ascii=False, default=str))) > 6000:
         trim = next(
-            (k for k in ("events", "wifi_events", "wifi_history", "outages_around", "ap_health") if len(ev[k]) > 1),
+            (k for k in ("events", "wifi_near", "wifi_history", "outages_around", "ap_health") if len(ev[k]) > 1),
             None,
         )
         if not trim:
@@ -301,7 +363,7 @@ TOOLS = {
         _wifi_events,
     ),
     "ap_health": (
-        "Per AP and band: clients in last 30 min vs previous 24 h; silent=true if the AP went quiet.",
+        "Per AP and band: clients at the last poll vs previous 24 h; silent=true if the AP went quiet; stale=poll old.",
         {},
         _ap_health,
     ),
@@ -340,6 +402,8 @@ def run_tool(con, cfg: dict, name: str, args: dict, now: float) -> str:
         out = {"error": f"unknown tool {name}"}
     else:
         try:
+            if name == "ap_health":
+                args = {"journal_ap": cfg["ap_journal"]["ap"], **args}
             out = TOOLS[name][2](con, now, **args)
         except Exception as e:  # bad arguments from the model: tell it, don't crash
             out = {"error": f"{type(e).__name__}: {e}"}
@@ -361,6 +425,10 @@ def run(con, cfg: dict, inc_id: str, kind: str = "investigate", now=None, transp
     deep = kind == "deep"  # same skill and evidence as investigate, stronger model and its own cap
     model = cfg["ai"]["models"][kind]
     inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    try:
+        pipeline.ingest_ap_events(con, cfg, now)  # fresh host-AP journal
+    except Exception:
+        log.warning("ap journal ingest failed before investigation", exc_info=True)
     lv = live(con, cfg, inc) if kind in ("investigate", "deep") else None
     ev = json.dumps(evidence(con, cfg, inc, now, lv), ensure_ascii=False, default=str)
     user = ai.redact(cfg, f"{ai._context(con, cfg, inc)}\n<evidence>{ev}</evidence>")
