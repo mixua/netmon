@@ -26,12 +26,13 @@ def _incident(con, now, id):
     return {"incident": inc, "events": ev}
 
 
-def _device(con, now, q):
-    q = str(q)
+def _device(con, now, mac_or_ip=None, **kw):
+    q = str(mac_or_ip or next(iter(kw.values()), ""))
     return {
         "devices": _rows(con, "SELECT * FROM devices WHERE mac = ? OR ip = ?", q.upper(), q),
         "wifi": _rows(con, "SELECT * FROM wifi_clients WHERE mac = ? OR ip = ?", q.upper(), q),
         "arp": _rows(con, "SELECT * FROM arp_watch WHERE mac = ? OR ip = ?", q.upper(), q),
+        "radio": _rows(con, "SELECT * FROM radio_macs WHERE mac = ?", q.upper()),
     }
 
 
@@ -59,7 +60,7 @@ def _syslog(con, now, contains, limit=20):
 TOOLS = {
     "get_incident": ("Incident row and its last 20 events.", {"id": "string"}, _incident),
     "recent_incidents": ("Recent incidents, hours <= 168.", {"hours": "integer"}, _recent),
-    "device": ("Device, Wi-Fi client and ARP record by MAC or IP.", {"mac_or_ip": "string"}, _device),
+    "device": ("Device, Wi-Fi client, ARP and PtP radio records by MAC or IP.", {"mac_or_ip": "string"}, _device),
     "ports": (
         "Known open ports of an IP.",
         {"ip": "string"},
@@ -102,7 +103,7 @@ def run_tool(con, cfg: dict, name: str, args: dict, now: float) -> str:
         try:
             out = TOOLS[name][2](con, now, **args)
         except Exception as e:  # bad arguments from the model: tell it, don't crash
-            out = {"error": type(e).__name__}
+            out = {"error": f"{type(e).__name__}: {e}"}
     return ai.redact(cfg, json.dumps(out, ensure_ascii=False, default=str))[:4000]
 
 

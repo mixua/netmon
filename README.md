@@ -35,7 +35,7 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 | `device_swapped` / `camera_moved` | Dahua NVR JSON-RPC (read-only) | a channel's camera serial/MAC or address changes |
 | `firmware_changed` | Dahua NVR JSON-RPC (read-only) | NVR firmware version changes |
 | `camera_disconnected` / `camera_reconnected` | Dahua NVR JSON-RPC (read-only) | a camera channel is not connected to the NVR / is back |
-| Wi-Fi inventory | TP-Link Archer C80 (read-only) | which AP/band each client uses (`netsec devices`) |
+| Wi-Fi inventory | TP-Link Archer C80, Cudy APs via LuCI, `NETMON_CUDY_PASSWORD` (read-only) | which AP/band each client uses (`netsec devices`) |
 | `neighbor_extra_mac` / `neighbor_new_mac` | airOS bridge MAC table | more MACs than allowed, or a new one, behind a radio bridge |
 
 `new_port` is high severity on `zones.iot` hosts.

@@ -26,6 +26,7 @@ DEFAULTS = {
     "dahua": {"nvr": None},
     "airos": {"radios": []},
     "archer": {"hosts": []},
+    "cudy": {"hosts": []},
     "mqtt": {"host": None, "port": 1883, "discovery_prefix": "homeassistant"},
     "ai": {
         "enabled": False,

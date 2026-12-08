@@ -1,0 +1,217 @@
+
+
+<!DOCTYPE html>
+<html lang="en">
+ <head>
+  <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0">
+  <meta name="description" content="">
+  <meta name="author" content="">
+  <title>AP1300-Outdoor</title>
+
+  <link rel="icon" href="/luci-static/light/img/favicon.ico">
+
+  <link rel="stylesheet" href="/luci-static/light/css/bootstrap.min.css?v=git-25.220.03625-10f91ed">
+  <link rel="stylesheet" href="/luci-static/light/css/font-awesome.min.css?v=git-25.220.03625-10f91ed">
+  <link rel="stylesheet" href="/luci-static/light/css/flatpickr.min.css?v=git-25.220.03625-10f91ed">
+  <link rel="stylesheet" href="/luci-static/light/css/iconfont.css?v=git-25.220.03625-10f91ed">
+  <link rel="stylesheet" href="/luci-static/light/css/setup.css?v=git-25.220.03625-10f91ed">
+
+  <script src="/luci-static/light/js/jquery.min.js?v=git-25.220.03625-10f91ed"></script>
+  <script src="/luci-static/light/js/bootstrap.min.js?v=git-25.220.03625-10f91ed"></script>
+  <script src="/luci-static/light/js/jquery.validate.min.js?v=git-25.220.03625-10f91ed"></script>
+  <script src="/luci-static/light/js/additional-methods.min.js?v=git-25.220.03625-10f91ed"></script>
+  
+  <script src="/luci-static/light/js/flatpickr.min.js?v=git-25.220.03625-10f91ed"></script>
+  <script src="/luci-static/light/js/echarts.min.js?v=git-25.220.03625-10f91ed"></script>
+  <script src="/luci-static/light/js/macarons.js?v=git-25.220.03625-10f91ed"></script>
+  <script src="/luci-static/light/js/sha256.min.js?v=git-25.220.03625-10f91ed"></script>
+  <script src="/luci-static/light/js/cbi.js?v=git-25.220.03625-10f91ed"></script>
+  <!-- HTML5 shim and Respond.js IE8 support of HTML5 tooltipss and media queries -->
+  <!--[if lt IE 9]>
+  <script src="/luci-static/light/js/html5shiv.min.js?v=git-25.220.03625-10f91ed"></script>
+  <script src="/luci-static/light/js/respond.min.js?v=git-25.220.03625-10f91ed"></script>
+  <![endif]-->
+ </head>
+
+<body>
+
+<noscript>
+	<div class="alert-message warning">
+		<strong>JavaScript required!</strong><br />
+		You must enable JavaScript in your browser or LuCI will not work properly.
+	</div>
+</noscript>
+
+<div class="container">
+
+
+
+<div class="modal fade" id="cbi-modal-auth" tabindex="-1" role="dialog" aria-labelledby="cbi-modal-auth-label" aria-hidden="true">
+	
+	
+	<div class="modal-dialog modal-sm">
+	
+	
+		<div class="modal-content">
+			<div class="modal-body">
+				
+				<form class="form-horizontal" role="form" method="post" action="/cgi-bin/luci/">
+				
+					<div><input type="hidden" name="_csrf" class="form-control" value="7320839625139095fa278f2c5e0633a0"></div>
+					<div><input type="hidden" name="token" class="form-control" value="1bbdece8ca2bfd86047a06cfc29973ce"></div>
+					<div><input type="hidden" name="salt" class="form-control" value="996e34dbe4b606b53f96bd0e5b9bacb8"></div>
+					<div><input type="hidden" name="zonename" class="form-control" value=""></div>
+					<div><input type="hidden" name="timeclock" class="form-control" value=""></div>
+					<br /><br />
+					<embed style="width:100%; height:90px;" src="/luci-static/resources/loginlogo.svg?v=git-25.220.03625-10f91ed" />
+					<br />
+					<br /><br />
+					<div class="lead text-muted text-center"><p><small>AP1300 Outdoor</small></p></div>
+					<div class="form-group">
+						<div class="col-sm-offset-1 col-sm-10">
+							<div class="input-group">
+							<span class="input-group-addon"><i class="icon icon-loginlang"></i></span>
+							<select class="form-control" onchange="cbi_d_update(this.id)" id="luci_language" name="luci_language">
+								
+									
+									<option value="auto" selected="selected">Auto (English)</option>
+								
+								
+									<option  value="bn">বাংলা (Bengali)</option>
+								
+									<option  value="ca">Català (Catalan)</option>
+								
+									<option  value="cs">Čeština (Czech)</option>
+								
+									<option  value="de">Deutsch (German)</option>
+								
+									<option  value="el">Ελληνικά (Greek)</option>
+								
+									<option  value="en">English</option>
+								
+									<option  value="es">Español (Spanish)</option>
+								
+									<option  value="fr">Français (French)</option>
+								
+									<option  value="he">עִבְרִית (Hebrew)</option>
+								
+									<option  value="hr">Hrvatski (Croatian)</option>
+								
+									<option  value="hu">Magyar (Hungarian)</option>
+								
+									<option  value="it">Italiano (Italian)</option>
+								
+									<option  value="ja">日本語 (Japanese)</option>
+								
+									<option  value="km">ខ្មែរ (Khmer)</option>
+								
+									<option  value="ko">한국어 (Korean)</option>
+								
+									<option  value="nl">Nederlands (Dutch)</option>
+								
+									<option  value="no">Norsk (Norwegian)</option>
+								
+									<option  value="pl">Polski (Polish)</option>
+								
+									<option  value="pt">Português (Portuguese)</option>
+								
+									<option  value="ro">Română (Romanian)</option>
+								
+									<option  value="ru">Русский (Russian)</option>
+								
+									<option  value="sk">Slovenčina (Slovak)</option>
+								
+									<option  value="sv">Svenska (Swedish)</option>
+								
+									<option  value="th">ไทย (Thai)</option>
+								
+									<option  value="tr">Türkçe (Turkish)</option>
+								
+									<option  value="uk">Українська (Ukrainian)</option>
+								
+									<option  value="vi">Tiếng Việt (Vietnamese)</option>
+								
+									<option  value="zh_cn">简体中文 (Chinese Simplified)</option>
+								
+									<option  value="zh_tw">繁體中文 (Chinese Traditional)</option>
+								
+							</select>
+							</div>
+						</div>
+					</div>
+					
+					<input type="hidden" name="luci_username" class="form-control" value="admin">
+					<input type="hidden" name="luci_password" class="form-control" value="">
+					<div class="form-group">
+						<div class="col-sm-offset-1 col-sm-10">
+							<div class="input-group">
+								<span class="input-group-addon"><i class="icon icon-loginpwd"></i></span>
+								<input type="password" id="luci_password2" class="form-control" placeholder="Password" required>
+								<span class="input-group-addon" onclick="cbi_display_toggle(this)"><i class="fa fa-eye"></i></span>
+							</div></div>
+					</div>
+					<div class="form-group">
+						<div class="col-sm-offset-1 col-sm-10">
+							<button class="btn btn-block btn-primary"  type="submit">Login</button>
+						</div>
+					</div>
+					
+				</form>
+			</div>
+		</div>
+	</div>
+</div>
+
+<script src="/luci-static/light/js/sysauth.js?v=git-25.220.03625-10f91ed"></script>
+
+<div class="visible-xs"><p> <br /><br /></p></div>
+</div>
+	<div class="modal fade" id="cbi-modal" tabindex="-1" role="dialog" aria-labelledby="cbi-modal-label" data-backdrop="static" data-keyboard="false" aria-hidden="true">
+		<div class="modal-dialog">
+			<div class="modal-content">
+				<div class="modal-body" style="height:300px">
+					<div class="row clearfix text-center">
+						<br/><br /><br /><br /><br />
+						<i class="fa fa-spinner fa-pulse fa-2x text-primary"></i>
+					</div>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="modal fade" id="cbi-modal-apply" tabindex="-1" role="dialog" aria-labelledby="cbi-modal-apply-label" data-backdrop="static" data-keyboard="false" aria-hidden="true">
+		<div class="modal-dialog">
+			<div class="modal-content">
+				<div class="modal-body">
+					<div class="row clearfix text-center text-primary">
+						<i class="fa fa-spinner fa-pulse fa-4x"></i>
+						<span>Configuration applied.</span>
+					</div>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<footer class="footer hidden-xs navbar-fixed-bottom">
+		<div class="container text-muted text-center">
+			<span>Copyright © 2025 Shenzhen Cudy Technology Co., Ltd.</span>
+			<span>&nbsp;|&nbsp;</span>
+			<span>HW: AP1300 Outdoor V1.0</span>
+			<span>&nbsp;|&nbsp;</span>
+			<span>FW: 2.4.4-20250808-095945
+</span>
+			<span>&nbsp;|&nbsp;</span>
+			<span><a href="http://www.cudy.com" target="_blank" style="color:#777">www.cudy.com</a></span>
+			<span>&nbsp;|&nbsp;</span>
+			<span><a href="mailto:support@cudy.com" target="_top" style="color:#777">support@cudy.com</a></span>
+		</div>
+	</footer>
+	
+</body>
+
+</html>
+
+
+

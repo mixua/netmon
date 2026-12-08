@@ -167,7 +167,7 @@ def test_tools_are_read_only(con):
     )
     assert "сусід-" in investigate.run_tool(con, CFG, "syslog_lines", {"contains": "LOGIN"}, T0)
     assert inc in investigate.run_tool(con, CFG, "get_incident", {"id": inc.lower()}, T0)
-    for name, args in (("rm_rf", {}), ("device", {"bogus": 1})):
+    for name, args in (("rm_rf", {}), ("ports", {"bogus": 1})):
         assert "error" in investigate.run_tool(con, CFG, name, args, T0)
     assert len(investigate.run_tool(con, CFG, "recent_incidents", {"hours": 9999}, T0)) <= 4000
     before = con.total_changes

@@ -11,7 +11,7 @@ import time
 import httpx
 
 from . import ai, config, db, directory
-from .collectors import airos, archer, dahua, mikrotik, ports, probe, syslog
+from .collectors import airos, archer, cudy, dahua, mikrotik, ports, probe, syslog
 
 log = logging.getLogger("netmon")
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
@@ -463,6 +463,7 @@ def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
     run("ports", do_ports)
     run("dahua", lambda: raised.extend(update_nvr(con, cfg, dahua.collect(cfg), now)))
     run("archer", lambda: update_wifi(con, archer.collect(cfg), now))
+    run("cudy", lambda: update_wifi(con, cudy.collect(cfg), now))
     run("airos", lambda: raised.extend(update_radio_macs(con, cfg, airos.collect(cfg), now)))
     log.info("collect done: %d incident(s) touched", len(raised))
     return raised

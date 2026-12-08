@@ -5,7 +5,7 @@ import httpx
 import pytest
 from test_netmon import T0
 
-from netmon import ai, cli, config, db, pipeline
+from netmon import ai, cli, config, db, investigate, pipeline
 
 CFG = {
     **config.DEFAULTS,
@@ -187,3 +187,13 @@ def test_reasoning_fallback_when_mandatory(monkeypatch):
     text, cost = ai.chat(cfg, "m", "s", "u", 100, transport=httpx.MockTransport(handler))
     assert (text, cost) == ("ok", 0.01)
     assert bodies[1]["reasoning"] == {"effort": "low", "exclude": True} and bodies[1]["max_tokens"] == 3100
+
+
+def test_device_tool_tolerant_and_error_text(con):
+    con.execute(
+        "INSERT INTO radio_macs (radio, mac, first_seen, last_seen) VALUES ('10.0.0.40', '00:00:5E:00:53:49', 1, 1)"
+    )
+    out = json.loads(investigate.run_tool(con, CFG, "device", {"mac": "00:00:5e:00:53:49"}, T0))
+    assert out["radio"][0]["radio"] == "10.0.0.40"
+    err = json.loads(investigate.run_tool(con, CFG, "ports", {"bogus": 1}, T0))["error"]
+    assert err.startswith("TypeError: ") and "bogus" in err
