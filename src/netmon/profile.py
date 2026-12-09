@@ -5,12 +5,13 @@ import logging
 import re
 import time
 
-from . import ai, config, pipeline
+from . import ai, config, directory, pipeline
 
 log = logging.getLogger("netmon")
 OUI_FILE = "/usr/share/nmap/nmap-mac-prefixes"
 _oui: dict | None = None  # 6-hex prefix -> vendor, loaded lazily once
 
+ROUTER, UNKNOWN = ("📡", "роутер/точка"), ("❓", "невідомий")
 PHONE, PC, IOT, SOLAR, CAM = (
     ("📱", "телефон/планшет/годинник"),
     ("💻", "комп'ютер"),
@@ -18,13 +19,16 @@ PHONE, PC, IOT, SOLAR, CAM = (
     ("⚡", "інвертор"),
     ("📷", "камера"),
 )
-ROUTER, UNKNOWN = ("📡", "роутер/точка"), ("❓", "невідомий")
 HOSTNAME = [
     (PHONE, r"iphone|ipad|android|galaxy|pixel|redmi|huawei|watch"),
-    (PC, r"macbook|thinkbook|laptop|desktop|imac|pc-"),
+    (PC, r"macbook|thinkbook|laptop|desktop|imac|mac mini|mbp|pc-"),
     (IOT, r"esp_|espressif|tuya|sonoff|shelly|roborock"),
     (SOLAR, r"deye|inverter|logger"),
     (CAM, r"cam|ipc|reolink|dahua|imou"),
+    (
+        ROUTER,
+        r"archer|mikrotik|router|tp-link|\brt\b|_rt\b|switch|nanobridge|picostation|loco|apmix|^m2|^ap[_ -]|ap1300",
+    ),
 ]
 VENDOR = [
     (IOT, ("espressif", "tuya")),
@@ -92,11 +96,21 @@ def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> d
     w = con.execute(
         "SELECT mac, ip FROM wifi_clients WHERE mac = ? OR ip = ? ORDER BY last_seen DESC", (mac, ip)
     ).fetchone()
-    mac = mac or (d and d["mac"]) or (w and w["mac"]) or None
+    e = (directory.by_mac(cfg, mac) if mac else None) or (directory.by_ip(cfg, ip) if ip else None)  # billing
+    mac = mac or (d and d["mac"]) or (w and w["mac"]) or (e and e.get("mac")) or None
     ip = ip or (d and d["ip"]) or (w and w["ip"]) or None
     names = pipeline.display_names(con, cfg)
     wifi = con.execute("SELECT * FROM wifi_clients WHERE mac = ? ORDER BY last_seen DESC", (mac,)).fetchall()
-    host = " ".join(x.lower() for x in [d and d["name"], *(r["name"] for r in wifi)] if x)
+    host = " ".join(
+        x.lower()
+        for x in [
+            d and d["name"],
+            *(r["name"] for r in wifi),
+            names.get(ip),
+            e and (e.get("name") or e.get("dhcp_name")),
+        ]
+        if x and x != ip
+    )
     ports = {r[0] for r in con.execute("SELECT port FROM ports WHERE ip = ?", (ip,))}
     nvr_ips = {cfg["dahua"]["nvr"]} - {None}
     for r in con.execute("SELECT info FROM device_info"):

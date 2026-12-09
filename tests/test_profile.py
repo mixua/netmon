@@ -119,3 +119,11 @@ def test_explicit_neighbors_and_pseudonym_prefixes(tmp_path):
     assert out.split() == [ai.pseudonym("Ivanov"), ai.pseudonym("Sidorenko", "пристрій-"), ai.pseudonym("Petrenko")]
     assert out.split()[1].startswith("пристрій-") and out.startswith("сусід-")
     assert ai.unredact(c, out) == "Ivanov Sidorenko Petrenko"
+
+
+def test_kind_from_config_and_router_names(con):
+    c = cfg(names={"192.0.2.10": "ThinkBook", "192.0.2.11": "MikroTik_ANT", "192.0.2.12": "Cam_12_WIFI"})
+    kind = lambda ip: profile.describe(con, c, ip=ip)["kind"]  # noqa: E731
+    assert kind("192.0.2.10") == "комп'ютер"
+    assert kind("192.0.2.11") == "роутер/точка"
+    assert kind("192.0.2.12") == "камера"  # "wifi" in a name is not a router hint
