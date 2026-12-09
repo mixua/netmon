@@ -355,15 +355,24 @@ def _steps(ev) -> tuple[list, bool]:
 
 
 def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dict, now: float) -> str | None:
-    """One accumulating incident per IP: drops are counted, later changes edit the first alert."""
+    """One accumulating incident per IP: drops are counted, later changes edit the first alert.
+    Recovery auto-closes it (resolution 'auto'); a new drop within 24 h reopens the same incident."""
     key = f"availability:{ip}"
     row = con.execute(
-        "SELECT id, count FROM incidents WHERE key = ? AND status = 'open' AND last_seen >= ? "
-        "ORDER BY last_seen DESC LIMIT 1",
+        "SELECT id, count, status FROM incidents WHERE key = ? AND last_seen >= ? "
+        "AND (status = 'open' OR (status = 'resolved' AND resolution = 'auto')) ORDER BY last_seen DESC LIMIT 1",
         (key, now - 86400),
     ).fetchone()
     if not row and up:
         return None
+    if row and row["status"] == "resolved":
+        if up:  # already back (e.g. NVR confirms after the probe): keep it in the timeline only
+            con.execute(
+                "INSERT INTO events (ts, source, kind, subject, data, incident_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (int(now), source, kind, ip, json.dumps(data, ensure_ascii=False), row["id"]),
+            )
+            return None
+        con.execute("UPDATE incidents SET status = 'open', resolution = NULL WHERE id = ?", (row["id"],))
     was_down = (
         bool(row)
         and con.execute(
@@ -386,11 +395,13 @@ def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dic
     else:
         title = f"Пристрій знову доступний: {name} (був недоступний {_hm(steps[0][0])}–{_hm(steps[1][0])})"
     con.execute("UPDATE incidents SET count = ?, title = ? WHERE id = ?", (drops, title, inc_id))
+    if not state:
+        con.execute("UPDATE incidents SET status = 'resolved', resolution = 'auto' WHERE id = ?", (inc_id,))
     if new:
         notify(con, cfg, inc_id)
     elif state != was_down:
         inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-        line = "\nОбриви: " + _timeline(steps)
+        line = "\nОбриви: " + _timeline(steps) + ("" if state else "\n✅ Закрито автоматично: пристрій знову доступний")
         mids = [
             r[0] for r in con.execute("SELECT message_id FROM tg_messages WHERE incident_id = ? ORDER BY 1", (inc_id,))
         ]

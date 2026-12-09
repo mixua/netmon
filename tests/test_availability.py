@@ -88,3 +88,27 @@ def test_edit_not_modified_is_success(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", post)
     assert pipeline._edit(TG, 5, "x") is True
+
+
+def test_recovery_auto_closes_and_new_drop_reopens(con, tg):
+    ev(con, False, "probe", "device_gone", 0)
+    ev(con, True, "probe", "device_back", 300)
+    inc = con.execute("SELECT * FROM incidents").fetchone()
+    assert (inc["status"], inc["resolution"]) == ("resolved", "auto")
+    assert "Закрито автоматично" in tg[-1][1]["text"]
+    ev(con, True, "dahua", "camera_reconnected", 400)  # late confirmation: timeline only, no new incident
+    assert con.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 3
+    ev(con, False, "probe", "device_gone", 3600)  # same day: reopen, not a new ticket
+    inc = con.execute("SELECT * FROM incidents").fetchone()
+    assert con.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 1
+    assert (inc["status"], inc["count"]) == ("open", 2) and "Закрито" not in tg[-1][1]["text"]
+    ev(con, True, "probe", "device_back", 3900)
+    assert con.execute("SELECT status FROM incidents").fetchone()[0] == "resolved"
+
+
+def test_owner_ack_then_drop_opens_new_incident(con, tg):
+    ev(con, False, "probe", "device_gone", 0)
+    con.execute("UPDATE incidents SET status = 'acked', resolution = 'ok'")
+    ev(con, False, "probe", "device_gone", 600)
+    assert con.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 2
