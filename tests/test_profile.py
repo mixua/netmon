@@ -127,3 +127,15 @@ def test_kind_from_config_and_router_names(con):
     assert kind("192.0.2.10") == "комп'ютер"
     assert kind("192.0.2.11") == "роутер/точка"
     assert kind("192.0.2.12") == "камера"  # "wifi" in a name is not a router hint
+
+
+def test_wifi_client_is_not_called_wired(con):
+    c = cfg(ap_journal={"file": None, "ap": "192.0.2.5"})
+    w = "INSERT INTO wifi_clients (ap, mac, ip, name, band, first_seen, last_seen) VALUES (?, ?, ?, '', ?, 1, ?)"
+    con.execute(w, (AP, PRIV, IP, "5G", T0 - 1300))
+    con.execute(w, (AP, ESP, "192.0.2.7", "5G", T0 - 1300))  # same hourly poll
+    con.execute(w, ("192.0.2.5", UNK, "192.0.2.8", "2.4G", T0))  # journal AP: newer snapshot must not age the poll
+    con.execute("INSERT INTO radio_macs VALUES ('192.0.2.22', ?, 'LAN', 1, ?)", (PRIV, T0))  # bridges flood MACs
+    assert profile.describe(con, c, ip=IP)["connection"] == "Wi-Fi 5G ArcherC80 .200"
+    con.execute("UPDATE wifi_clients SET last_seen = ? WHERE mac = ?", (T0 - 9000, PRIV))
+    assert "Wi-Fi 5G" in (late := profile.describe(con, c, ip=IP)["connection"]) and "востаннє" in late

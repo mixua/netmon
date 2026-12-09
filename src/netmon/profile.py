@@ -117,19 +117,21 @@ def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> d
         nvr_ips.add(json.loads(r["info"]).get("address"))
     emoji, kind = _kind(cfg, host, ip, mac, ports, nvr_ips)
 
-    poll = con.execute("SELECT MAX(last_seen) FROM wifi_clients").fetchone()[0] or 0
-    fresh = [r for r in wifi if r["last_seen"] >= poll - 600]
-    if fresh and (r := fresh[0]) and r["band"] != "wired":
-        ap = names.get(r["ap"], "")
-        conn = " ".join(filter(None, ["Wi-Fi", r["band"], ap, "." + r["ap"].rsplit(".", 1)[-1]]))
-    elif (
-        any(r["band"] == "wired" for r in fresh)
-        or con.execute("SELECT 1 FROM radio_macs WHERE mac = ?", (mac,)).fetchone()
-        or (d and not wifi)
-    ):
+    # APs are polled hourly, the journal AP every few minutes: judge freshness by each AP's own source
+    jap = cfg["ap_journal"]["ap"]
+
+    def newest(op):
+        return con.execute(f"SELECT MAX(last_seen) FROM wifi_clients WHERE ap {op} ?", (jap,)).fetchone()[0] or 0
+
+    radio = [r for r in wifi if r["band"] != "wired"]
+    conn = ""
+    if radio:  # any Wi-Fi sighting beats "wired": an AP also lists other APs' clients on its LAN side
+        r = radio[0]
+        conn = " ".join(filter(None, ["Wi-Fi", r["band"], names.get(r["ap"], ""), "." + r["ap"].rsplit(".", 1)[-1]]))
+        if r["last_seen"] < newest("IS" if r["ap"] == jap else "IS NOT") - 600:
+            conn += time.strftime(" (востаннє %d.%m %H:%M)", time.localtime(r["last_seen"]))
+    elif wifi or d:  # radio_macs is no proof of cable: PtP bridges flood every home MAC
         conn = "кабель"
-    else:
-        conn = ""
     firsts = [
         t
         for q, a in (

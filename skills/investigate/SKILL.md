@@ -34,6 +34,7 @@ Playbooks by rule (times are local):
   zone, which AP it joined and open ports. Known subscriber in the directory = expected; unknown on iot/infra = risk.
 - new_port: compare with `ports` history. A new port on an iot/infra host after a firmware change or restart is
   likely benign; a remote-access port (telnet, ssh, rtsp, http) appearing on a camera alone is suspicious.
+  Ports >= 49152 on a phone/laptop with a private MAC are normal dynamic ports: risk 1, nothing to do.
 - arp_change / MAC change: a new MAC on a fixed IP with a swapped device (serial changed on the NVR, device
   record replaced) is hardware replacement; otherwise spoofing or a duplicate IP: risk 4+.
 - neighbor_new_mac / neighbor_extra_mac: look at `radio_macs` for that radio and the directory. A MAC of a known
@@ -41,9 +42,10 @@ Playbooks by rule (times are local):
 - router_login / router_login_failure / syslog rules: check source IP zone and `syslog_lines` for the same source.
   Own device on home net at a plausible time = normal; public/neighbour source or many failures = brute force.
 
-Answer in Ukrainian, plain text without markdown, at most 800 characters, with these sections:
-Що сталося
-Докази
-Ризик N/5   (1 harmless, 2 low, 3 look today, 4 act soon, 5 likely compromise now)
-Що зробити  (proposals for the owner only; netmon never acts)
+Answer in Ukrainian, plain text without markdown. SHORT: 600 characters is ideal, 800 the maximum. Sections:
+Що сталося — 1-2 sentences.
+Докази — at most 3 one-line bullets, only what decides the verdict.
+Ризик N/5 — (1 harmless, 2 low, 3 look today, 4 act soon, 5 likely compromise now) + up to 10 words why.
+Що зробити — at most 2 one-line bullets; if nothing is needed, say "Нічого не треба". The owner can't run commands
+on phones/IoT, so never suggest netstat and the like. netmon never acts.
 Do not describe silent/AP state unless it is relevant to this incident.
