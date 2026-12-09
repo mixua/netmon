@@ -357,8 +357,10 @@ def _seed_flap(con):
 def test_evidence_pack(con):
     inc, other = _seed_flap(con)
     ev = investigate.evidence(con, CFG, con.execute("SELECT * FROM incidents WHERE id = ?", (inc,)).fetchone(), T0)
-    health = {(h["ap"], h["band"]): h["silent"] for h in ev["ap_health"]}
-    assert health[("192.0.2.101", "5G")] is True and health[("192.0.2.102", "5G")] is False
+    health = {(h["ap"], h["band"]): h.get("silent") for h in ev["ap_health"]}
+    assert health[("192.0.2.101", "all")] is True and health[("192.0.2.102", "all")] is False
+    assert health[("192.0.2.101", "5G")] is None  # per-band rows carry no silent flag
+    assert ev["profile"]["zone"] == "home" and list(ev)[3] == "profile"
     assert {w["ap"] for w in ev["wifi_history"]} == {"192.0.2.101", "192.0.2.102"}
     assert [o["id"] for o in ev["outages_around"]] == [other]
     assert ev["nvr_channels"][0]["state"] == "Empty" and len(ev["events"]) == 1

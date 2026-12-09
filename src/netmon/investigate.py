@@ -7,7 +7,7 @@ import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from . import ai, pipeline
+from . import ai, pipeline, profile
 from .collectors import archer, cudy, mikrotik, probe
 
 log = logging.getLogger("netmon")
@@ -83,7 +83,8 @@ def _wifi_history(con, now, mac_or_ip=None, **kw):
 
 
 def _ap_health(con, now, journal_ap=None, **kw):
-    """Per AP+band: clients within 10 min of the last poll vs the 24 h before; silent = radio went quiet.
+    """Per AP+band (+ band "all" = whole AP): clients within 10 min of the last poll vs the 24 h before; only "all" has
+    silent = the whole AP went quiet.
 
     Poll time is global (all APs are polled together), the journal AP has its own; a poll >= 2 h old is `stale`."""
     last = dict(con.execute("SELECT ap, MAX(last_seen) FROM wifi_clients GROUP BY ap").fetchall())
@@ -91,18 +92,19 @@ def _ap_health(con, now, journal_ap=None, **kw):
     out: dict = {}
     for r in con.execute("SELECT ap, band, mac, last_seen FROM wifi_clients WHERE last_seen >= ?", (now - 2 * 86400,)):
         p = last[r["ap"]] if r["ap"] == journal_ap else glob
-        h = out.setdefault((r["ap"], r["band"]), {"p": p, "recent": set(), "previous": set()})
-        if r["last_seen"] >= p - 600:
-            h["recent"].add(r["mac"])
-        elif r["last_seen"] >= p - 86400:
-            h["previous"].add(r["mac"])
+        for band in (r["band"], "all") if r["band"] != "wired" else (r["band"],):  # "all" = the whole AP
+            h = out.setdefault((r["ap"], band), {"p": p, "recent": set(), "previous": set()})
+            if r["last_seen"] >= p - 600:
+                h["recent"].add(r["mac"])
+            elif r["last_seen"] >= p - 86400:
+                h["previous"].add(r["mac"])
     res = []
     for (ap, band), h in sorted(out.items()):
         rec, prev, stale = len(h["recent"]), len(h["previous"]), now - h["p"] >= 7200
         res.append(
             {"ap": ap, "band": band, "recent": rec, "previous": prev, "polled_at": _iso(h["p"], "%Y-%m-%dT%H:%M")}
             | ({"stale": True, "age": _dur(now - h["p"])} if stale else {})
-            | {"silent": rec == 0 and prev >= 3 and not stale}
+            | ({"silent": rec == 0 and prev >= 3 and not stale} if band == "all" else {})
         )
     return res
 
@@ -308,8 +310,10 @@ def evidence(con, cfg: dict, inc, now: float | None = None, live: dict | None = 
         if ip and info.get("address") == ip:
             nvr.append({"key": r["ip"], **info})
     tl, times = _timeline(con, inc, now)
+    pmac, pip = profile.subject(inc)
     ev = {
         **tl,
+        **({"profile": profile.describe(con, cfg, pip, pmac)} if pmac or pip else {}),
         "incident": {k: inc[k] for k in ("id", "rule", "title", "count", "status")} | {"created": _iso(inc["created"])},
         "events": events,
         "devices": devices,
@@ -363,7 +367,7 @@ TOOLS = {
         _wifi_events,
     ),
     "ap_health": (
-        "Per AP and band: clients at the last poll vs previous 24 h; silent=true if the AP went quiet; stale=poll old.",
+        "Per AP and band (all = whole AP): clients now vs previous 24 h; silent (all only) = AP quiet; stale.",
         {},
         _ap_health,
     ),

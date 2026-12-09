@@ -10,7 +10,7 @@ import time
 
 import httpx
 
-from . import ai, config, db, directory
+from . import ai, config, db, directory, profile
 from .collectors import airos, archer, cudy, dahua, mikrotik, ports, probe, syslog
 
 log = logging.getLogger("netmon")
@@ -127,8 +127,10 @@ def _keyboard(inc_id: str, rule: str | None = None) -> dict:
     return {"inline_keyboard": [[{"text": t, "callback_data": f"{c}:{inc_id}"} for t, c in btn]]}
 
 
-def _text(cfg: dict, inc, extra: str = "") -> str:
+def _text(cfg: dict, inc, extra: str = "", con=None) -> str:
     text = f"{cfg['notify'].get('prefix', '')}{inc['id']} [{inc['severity']}] {inc['title']}"
+    if con is not None and (prof := profile.incident_line(con, cfg, inc)):
+        text += "\n" + prof
     if inc["ai_risk"] is not None:
         text += f"\n🤖 Ризик {inc['ai_risk']}/5: {inc['ai_summary']}\n➡️ {inc['ai_next']}\n💲${inc['ai_cost']:.4f}"
     return text + extra
@@ -142,7 +144,7 @@ def notify(con, cfg: dict, inc_id: str) -> None:
         except Exception:  # AI must never block an alert
             log.exception("ai triage %s crashed", inc_id)
         inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    if mid := _send(cfg, _text(cfg, inc), inc_id, _keyboard(inc_id, inc["rule"])):
+    if mid := _send(cfg, _text(cfg, inc, con=con), inc_id, _keyboard(inc_id, inc["rule"])):
         con.execute("UPDATE incidents SET notified = 1 WHERE id = ?", (inc_id,))
         if type(mid) is int:  # lets the bot map replies/buttons back to the incident
             con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
@@ -306,8 +308,10 @@ def update_ports(con, cfg: dict, found: set[tuple[str, int]], now: float) -> lis
         return []
     raised = []
     # new IPs are reported by MAC (new_device), only new ports on known IPs alert here
-    for ip in sorted({ip for ip, _ in found - known if ip in known_ips}):
-        new = sorted(p for i, p in found - known if i == ip)
+    # dynamic ports (>= 49152) on non-iot/infra hosts are stored but never alert
+    fresh = {(i, p) for i, p in found - known if p < 49152 or config.zone_of(cfg, i) in ("iot", "infra")}
+    for ip in sorted({ip for ip, _ in fresh if ip in known_ips}):
+        new = sorted(p for i, p in fresh if i == ip)
         raised.append(
             _raise(
                 con,
@@ -406,14 +410,16 @@ def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dic
             r[0] for r in con.execute("SELECT message_id FROM tg_messages WHERE incident_id = ? ORDER BY 1", (inc_id,))
         ]
         if state and drops in _REALERT:
-            text = _text(cfg, inc, line).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
+            text = _text(cfg, inc, line, con).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
             if mid := _send(cfg, text, inc_id, _keyboard(inc_id, inc["rule"]), reply_to=mids[0] if mids else None):
                 if type(mid) is int:
                     con.execute(
                         "INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id)
                     )
-        elif not (mids and _edit(cfg, mids[-1], _text(cfg, inc, line), _keyboard(inc_id, inc["rule"]))):
-            _send(cfg, _text(cfg, inc, line), inc_id, _keyboard(inc_id, inc["rule"]))  # nothing to edit: plain message
+        elif not (mids and _edit(cfg, mids[-1], _text(cfg, inc, line, con), _keyboard(inc_id, inc["rule"]))):
+            _send(
+                cfg, _text(cfg, inc, line, con), inc_id, _keyboard(inc_id, inc["rule"])
+            )  # nothing to edit: plain message
     return inc_id
 
 

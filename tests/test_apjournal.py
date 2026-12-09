@@ -229,20 +229,27 @@ def test_ap_health_hourly_poll_not_silent_and_stale(con):
     live = [("192.0.2.102", "5G", "00:00:5E:00:53:30", 0)]
     _polled(con, 57 * 60, [(a, b, m, 30) for a, b, m, _ in quiet] + live)  # 30 s before the poll
     h = investigate._ap_health(con, T0)
-    assert not any(r["silent"] or "stale" in r for r in h) and h[0]["polled_at"] == investigate._iso(
+    assert not any(r.get("silent") or "stale" in r for r in h) and h[0]["polled_at"] == investigate._iso(
         T0 - 57 * 60, "%Y-%m-%dT%H:%M"
     )
     _polled(con, 3 * 3600, quiet + live)  # AP .101 lost clients an hour before an old poll
     h = investigate._ap_health(con, T0)
-    assert all(r["stale"] and not r["silent"] and r["age"] == "3h00m" for r in h)
+    assert all(r["stale"] and not r.get("silent") and r["age"] == "3h00m" for r in h)
     _polled(con, 600, quiet + live)  # fresh poll, .101 clients gone for an hour: really silent
-    assert {r["ap"]: r["silent"] for r in investigate._ap_health(con, T0)} == {
+    assert {r["ap"]: r["silent"] for r in investigate._ap_health(con, T0) if r["band"] == "all"} == {
         "192.0.2.101": True,
         "192.0.2.102": False,
     }
     assert (
-        investigate._ap_health(con, T0, journal_ap="192.0.2.101")[0]["silent"] is False
-    )  # own poll time: it is itself the latest
+        investigate._ap_health(con, T0, journal_ap="192.0.2.101")[-1]["silent"] is False
+    )  # own poll time: it is itself the latest (rows sort "all" last)
+
+
+def test_ap_health_one_quiet_band_is_not_silent(con):
+    ms = [f"00:00:5E:00:53:1{i}" for i in range(3)]
+    _polled(con, 600, [("192.0.2.101", "5G", m, 3600) for m in ms] + [("192.0.2.101", "2.4G", "00:00:5E:00:53:40", 0)])
+    h = {r["band"]: r for r in investigate._ap_health(con, T0)}
+    assert h["all"]["silent"] is False and "silent" not in h["5G"] and h["5G"]["recent"] == 0
 
 
 def test_timeline_matches_telegram_and_spans_midnight(con):

@@ -37,7 +37,9 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 | Wi-Fi inventory | TP-Link Archer C80, Cudy APs via LuCI, `NETMON_CUDY_PASSWORD` (read-only) | which AP/band each client uses (`netsec devices`) |
 | `neighbor_extra_mac` / `neighbor_new_mac` | airOS bridge MAC table | more MACs than allowed, or a new one, behind a radio bridge |
 
-`new_port` is high severity on `zones.iot` hosts.
+`new_port` is high severity on `zones.iot` hosts; new ports >= 49152 (dynamic, e.g. phones) on other hosts are stored but not alerted.
+Every alert and investigation shows a one-line device profile (kind from hostname/OUI/ports, Wi-Fi AP or cable, zone, first seen);
+the OUI vendor comes from nmap's `/usr/share/nmap/nmap-mac-prefixes` when present.
 
 The first run of each collector silently records a baseline. Repeats of the same rule+subject within a window
 are merged into one incident (`count` goes up, one notification).
@@ -163,9 +165,11 @@ heartbeat) when `mqtt.host` is set. `netsec review` sends a weekly AI summary of
 ## Subscriber directory
 
 Optional (`directory.file`): a JSON list of subscribers (billing system) that netmon only reads and re-reads when the
-file changes. A known subscriber IP inside `home_net` gets zone `neighbors`, alert titles show `абонент <name>`,
+file changes. `zones.neighbors` (IPs and/or CIDRs, may lie outside `home_net`) lists the neighbour hosts explicitly; if it is empty,
+a known active subscriber IP inside `home_net` gets zone `neighbors` instead. Every other IP is `home`.
+alert titles show `абонент <name>`,
 a new device with a directory MAC is `low`, and radio-bridge MAC alerts name the subscriber. Names and addresses are
-pseudonymised (`сусід-N`) before anything goes to AI. The exporter is site-specific and not part of this repo.
+pseudonymised before anything goes to AI: `сусід-N` for neighbours (and `ai.redact`), `пристрій-N` for other directory names. The exporter is site-specific and not part of this repo.
 
 ```json
 {"generated": 1760000000, "entries": [

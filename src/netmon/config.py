@@ -20,7 +20,7 @@ DEFAULTS = {
         "home_dhcp_servers": ["defconf"],
     },
     "directory": {"file": None, "max_age": 86400},
-    "zones": {"iot": [], "infra": []},
+    "zones": {"iot": [], "infra": [], "neighbors": []},
     "watch": {},
     "watch_misses": 2,
     "dahua": {"nvr": None},
@@ -59,14 +59,23 @@ def load(path: str | None = None) -> dict:
     return cfg
 
 
+def _in_nets(ip: str, items: list) -> bool:
+    for it in items:
+        try:
+            if ipaddress.ip_address(ip) in ipaddress.ip_network(str(it), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def zone_of(cfg: dict, ip: str) -> str:
     if z := next((z for z in ("iot", "infra") if ip in cfg["zones"][z]), None):
         return z
+    if nb := cfg["zones"].get("neighbors"):  # explicit list wins; the directory heuristic is only a fallback
+        return "neighbors" if _in_nets(ip, nb) else "home"
     from . import directory
 
-    try:
-        in_home = ipaddress.ip_address(ip) in ipaddress.ip_network(cfg["home_net"])
-    except (ValueError, TypeError):
-        in_home = False
+    in_home = _in_nets(ip, [cfg["home_net"]]) if cfg["home_net"] else False
     e = directory.by_ip(cfg, ip) if in_home else None
     return "neighbors" if e and e.get("active", True) else "home"

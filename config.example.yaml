@@ -31,6 +31,7 @@ syslog:
 zones:                                # unlisted IPs are "home"
   iot: [192.0.2.20]                   # new_port is high here
   infra: [192.0.2.2]                  # ARP-watched, like static leases
+  neighbors: []                       # IPs/CIDRs of neighbours (even outside home_net); empty = guess from the directory
 
 watch:                                # `netsec probe`: ip -> TCP port
   192.0.2.30: 80

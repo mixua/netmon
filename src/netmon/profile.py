@@ -1,0 +1,168 @@
+"""Deterministic one-line device profile (kind, connection, zone, first seen) from data already collected."""
+
+import json
+import logging
+import re
+import time
+
+from . import ai, config, pipeline
+
+log = logging.getLogger("netmon")
+OUI_FILE = "/usr/share/nmap/nmap-mac-prefixes"
+_oui: dict | None = None  # 6-hex prefix -> vendor, loaded lazily once
+
+PHONE, PC, IOT, SOLAR, CAM = (
+    ("📱", "телефон/планшет/годинник"),
+    ("💻", "комп'ютер"),
+    ("🔌", "IoT"),
+    ("⚡", "інвертор"),
+    ("📷", "камера"),
+)
+ROUTER, UNKNOWN = ("📡", "роутер/точка"), ("❓", "невідомий")
+HOSTNAME = [
+    (PHONE, r"iphone|ipad|android|galaxy|pixel|redmi|huawei|watch"),
+    (PC, r"macbook|thinkbook|laptop|desktop|imac|pc-"),
+    (IOT, r"esp_|espressif|tuya|sonoff|shelly|roborock"),
+    (SOLAR, r"deye|inverter|logger"),
+    (CAM, r"cam|ipc|reolink|dahua|imou"),
+]
+VENDOR = [
+    (IOT, ("espressif", "tuya")),
+    (CAM, ("hikvision", "dahua", "reolink")),
+    (ROUTER, ("tp-link", "ubiquiti", "mikrotik", "routerboard", "cudy", "asus")),
+    (PHONE, ("apple", "samsung", "xiaomi", "huawei", "oneplus")),
+    (PC, ("intel", "realtek", "azurewave", "liteon", "murata")),
+]
+ZONES = {
+    "home": ("дім", "дім: пристрій власника, НЕ сусід"),
+    "neighbors": ("сусід", "сусід: пристрій з сусідньої зони, не власника"),
+    "iot": ("IoT", "IoT: камери/датчики, мають говорити з мінімумом адрес"),
+    "infra": ("інфраструктура", "інфраструктура: роутери/комутатори/NVR, статичні"),
+}
+_MAC = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}")
+
+
+def _vendor(mac: str) -> str:
+    global _oui
+    if _oui is None:
+        _oui = {}
+        try:
+            for ln in open(OUI_FILE, encoding="utf-8", errors="replace"):
+                if not ln.startswith("#") and len(p := ln.split(None, 1)) == 2:
+                    _oui[p[0].upper()] = p[1].strip()
+        except OSError:
+            pass
+    return _oui.get(mac.replace(":", "")[:6].upper(), "")
+
+
+def _ports_kind(ports: set) -> tuple:
+    if 62078 in ports or any(p >= 49152 for p in ports):
+        return ("📱", "Apple-пристрій (за портами)")
+    for ps, kind in (({554}, CAM), ({9100}, ("🖨", "принтер")), ({8008, 8009}, ("📺", "TV/Chromecast"))):
+        if ports & ps:
+            return kind
+    return UNKNOWN
+
+
+def _kind(cfg, host: str, ip, mac, ports: set, nvr_ips: set) -> tuple:
+    if ip and ip in nvr_ips:
+        return CAM
+    if ip and ip in cfg["zones"]["infra"]:
+        return ROUTER
+    for kind, rx in HOSTNAME:
+        if host and re.search(rx, host):
+            return kind
+    local = bool(mac) and int(mac[1], 16) & 2
+    if mac and not local and (v := _vendor(mac)):
+        for (emoji, label), keys in VENDOR:
+            if any(k in v.lower() for k in keys):
+                return emoji, f"{label} ({v})"
+        return "❓", v
+    if local:
+        return "📱", "телефон/планшет або ноутбук (приватний MAC)"
+    return _ports_kind(ports)
+
+
+def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> dict:
+    mac = mac.upper() if mac else None
+    d = con.execute(
+        "SELECT mac, ip, name FROM devices WHERE mac = ? OR ip = ? ORDER BY mac = ? DESC, last_seen DESC",
+        (mac, ip, mac),
+    ).fetchone()
+    w = con.execute(
+        "SELECT mac, ip FROM wifi_clients WHERE mac = ? OR ip = ? ORDER BY last_seen DESC", (mac, ip)
+    ).fetchone()
+    mac = mac or (d and d["mac"]) or (w and w["mac"]) or None
+    ip = ip or (d and d["ip"]) or (w and w["ip"]) or None
+    names = pipeline.display_names(con, cfg)
+    wifi = con.execute("SELECT * FROM wifi_clients WHERE mac = ? ORDER BY last_seen DESC", (mac,)).fetchall()
+    host = " ".join(x.lower() for x in [d and d["name"], *(r["name"] for r in wifi)] if x)
+    ports = {r[0] for r in con.execute("SELECT port FROM ports WHERE ip = ?", (ip,))}
+    nvr_ips = {cfg["dahua"]["nvr"]} - {None}
+    for r in con.execute("SELECT info FROM device_info"):
+        nvr_ips.add(json.loads(r["info"]).get("address"))
+    emoji, kind = _kind(cfg, host, ip, mac, ports, nvr_ips)
+
+    poll = con.execute("SELECT MAX(last_seen) FROM wifi_clients").fetchone()[0] or 0
+    fresh = [r for r in wifi if r["last_seen"] >= poll - 600]
+    if fresh and (r := fresh[0]) and r["band"] != "wired":
+        ap = names.get(r["ap"], "")
+        conn = " ".join(filter(None, ["Wi-Fi", r["band"], ap, "." + r["ap"].rsplit(".", 1)[-1]]))
+    elif (
+        any(r["band"] == "wired" for r in fresh)
+        or con.execute("SELECT 1 FROM radio_macs WHERE mac = ?", (mac,)).fetchone()
+        or (d and not wifi)
+    ):
+        conn = "кабель"
+    else:
+        conn = ""
+    firsts = [
+        t
+        for q, a in (
+            ("SELECT MIN(first_seen) FROM devices WHERE mac = ? OR ip = ?", (mac, ip)),
+            ("SELECT MIN(first_seen) FROM wifi_clients WHERE mac = ?", (mac,)),
+            ("SELECT MIN(first_seen) FROM radio_macs WHERE mac = ?", (mac,)),
+            ("SELECT MIN(first_seen) FROM ports WHERE ip = ?", (ip,)),
+        )
+        if (t := con.execute(q, a).fetchone()[0])
+    ]
+    zone = config.zone_of(cfg, ip) if ip else ""
+    label, meaning = ZONES.get(zone, ("", ""))
+    name = names.get(ip, "") if ip else ""
+    return {
+        "name": name,
+        "kind": kind,
+        "emoji": emoji,
+        "connection": conn or "підключення невідоме",
+        "first_seen": time.strftime("%d.%m", time.localtime(min(firsts))) if firsts else "",
+        "zone": zone,
+        "zone_label": label + (f" ({name})" if zone == "neighbors" and name else ""),
+        "zone_meaning": meaning,
+    }
+
+
+def line(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> str:
+    p = describe(con, cfg, ip, mac)
+    conn = "" if p["connection"] == "підключення невідоме" else p["connection"]
+    parts = [f"{p['emoji']} {p['kind'][:1].upper()}{p['kind'][1:]}", conn, p["zone_label"]]
+    parts.append(f"вперше {p['first_seen']}" if p["first_seen"] else "")
+    return " · ".join(x for x in parts if x)[:120]
+
+
+def subject(inc) -> tuple[str | None, str | None]:
+    """(mac, ip) when the incident subject is a MAC or an IP (also 'ip:mac'), else (None, None)."""
+    s = inc["key"].split(":", 1)[1]
+    if m := _MAC.search(s):
+        return m.group(0).upper(), None
+    return (None, s) if ai._IP.fullmatch(s) else (None, None)
+
+
+def incident_line(con, cfg: dict, inc) -> str:
+    mac, ip = subject(inc)
+    if not (mac or ip):
+        return ""
+    try:
+        return line(con, cfg, ip, mac)
+    except Exception:  # a profile must never block an alert
+        log.exception("profile line failed")
+        return ""

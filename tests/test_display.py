@@ -28,5 +28,6 @@ def test_display_names_ips_and_unredacts(tmp_path):
     assert "Stale" not in out and " 192.0.2.30," in out  # billed MAC does not hold the IP
     assert "gw (192.0.2.1)" in out and "gw (gw (" not in out and out.endswith(" 192.0.2.99")
     assert (
-        pipeline.display(cfg, f"Ризик: {ai.pseudonym('Ivanov')} і сусід-000000") == "Ризик: Ivanov і сусід-000000"
+        pipeline.display(cfg, f"Ризик: {ai.pseudonym('Ivanov', 'пристрій-')} і сусід-000000")
+        == "Ризик: Ivanov і сусід-000000"
     )  # pseudonyms back for the owner

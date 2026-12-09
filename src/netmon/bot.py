@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-from . import ai, investigate, pipeline
+from . import ai, investigate, pipeline, profile
 
 log = logging.getLogger("netmon")
 # Single source for /help, the Telegram menu and what the bot accepts: a command missing here is ignored.
@@ -105,8 +105,12 @@ def investigate_post(con, cfg: dict, inc_id: str, kind: str = "investigate", mid
         return
     title = {"investigate": "🔎", "deep": "🧠 Глибоке розслідування"}.get(kind, "🧐 Друга думка")
     deeper = {"inline_keyboard": [[{"text": "🧠 Глибше (сильна модель)", "callback_data": f"deep:{inc_id}"}]]}
+    prof = profile.incident_line(con, cfg, con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone())
     _say(
-        cfg, f"{title} {inc_id}\n{out['report']}\n💲${out['cost']:.4f}", mid, deeper if kind == "investigate" else None
+        cfg,
+        f"{title} {inc_id}\n{prof + chr(10) if prof else ''}{out['report']}\n💲${out['cost']:.4f}",
+        mid,
+        deeper if kind == "investigate" else None,
     )
     if kind == "investigate" and (out["risk"] or 0) >= 4:
         investigate_post(con, cfg, inc_id, "challenge", mid, quiet=True)
