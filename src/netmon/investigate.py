@@ -301,6 +301,10 @@ def _block(con, now: float, inc) -> dict:
     """Router block/log rule state for the router that logged the incident (syslog source = router IP)."""
     r = con.execute("SELECT data FROM events WHERE incident_id = ? ORDER BY id DESC LIMIT 1", (inc["id"],)).fetchone()
     router = json.loads(r["data"] or "{}").get("router") if r else None
+    if not router:  # events from before routers were recorded: the only router with a block rule logged it
+        fws = [x["ip"][3:] for x in con.execute("SELECT ip, info FROM device_info WHERE ip LIKE 'fw:%'")
+               if json.loads(x["info"]).get("block", {}).get("present")]  # fmt: skip
+        router = fws[0] if len(fws) == 1 else None
     row = con.execute("SELECT info FROM device_info WHERE ip = ?", (f"fw:{router}",)).fetchone()
     st = json.loads(row["info"]) if row else None
     if not st or now - st.get("ts", 0) >= 7200:

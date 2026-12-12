@@ -425,3 +425,41 @@ def test_p2h_profile_and_evidence(con):
     assert ev["block"]["verdict"] == "заблоковано" and ev["block"]["log_packets"] == 5
     con.execute("DELETE FROM device_info")
     assert investigate.evidence(con, cfg, inc, now=T0 + 60)["block"]["verdict"] == "невідомо"
+
+
+def test_block_verdict_falls_back_to_the_only_block_router(con):
+    import json as _json
+
+    from netmon import investigate
+
+    now = 1_800_000_000
+    con.execute(
+        "INSERT INTO device_info (ip, info, last_seen) VALUES (?, ?, ?)",
+        (
+            "fw:10.0.0.2",
+            _json.dumps(
+                {
+                    "block": {"present": True, "enabled": True, "packets": 5},
+                    "log": {"present": True, "packets": 5},
+                    "ts": now,
+                }
+            ),
+            now,
+        ),
+    )
+    con.execute(
+        "INSERT INTO device_info (ip, info, last_seen) VALUES ('fw:10.0.0.1', ?, ?)",
+        (_json.dumps({"block": {"present": False}, "log": {"present": False}, "ts": now}), now),
+    )
+    con.execute(
+        "INSERT INTO incidents (id, rule, key, severity, title, created, last_seen)"
+        " VALUES ('NS-0101-001', 'public_to_home', 'public_to_home:10.0.1.5', 'high', 't', ?, ?)",
+        (now, now),
+    )
+    con.execute(
+        "INSERT INTO events (ts, source, kind, subject, data, incident_id)"
+        " VALUES (?, 'syslog', 'public_to_home', '10.0.1.5', '{\"dst\": \"10.0.0.9\"}', 'NS-0101-001')",
+        (now,),
+    )
+    inc = con.execute("SELECT * FROM incidents").fetchone()
+    assert investigate._block(con, now, inc)["verdict"] == "заблоковано"
