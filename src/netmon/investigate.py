@@ -297,6 +297,23 @@ def live(con, cfg: dict, inc, budget_s: float = 15, now: float | None = None) ->
     return {"checked_at": _iso(now, "%Y-%m-%d %H:%M:%S"), "checks": out}
 
 
+def _block(con, now: float, inc) -> dict:
+    """Router block/log rule state for the router that logged the incident (syslog source = router IP)."""
+    r = con.execute("SELECT data FROM events WHERE incident_id = ? ORDER BY id DESC LIMIT 1", (inc["id"],)).fetchone()
+    router = json.loads(r["data"] or "{}").get("router") if r else None
+    row = con.execute("SELECT info FROM device_info WHERE ip = ?", (f"fw:{router}",)).fetchone()
+    st = json.loads(row["info"]) if row else None
+    if not st or now - st.get("ts", 0) >= 7200:
+        return {"router": router, "verdict": "невідомо"}
+    b, lg = st["block"], st["log"]
+    ok = b["present"] and b["enabled"]
+    return {
+        "router": router, "block_present": b["present"], "enabled": b["enabled"], "block_packets": b["packets"],
+        "log_packets": lg["packets"], "checked_at": _iso(st["ts"]),
+        "verdict": "заблоковано" if ok else "НЕ заблоковано",
+    }  # fmt: skip
+
+
 def evidence(con, cfg: dict, inc, now: float | None = None, live: dict | None = None) -> dict:
     """Facts gathered without the model, capped at ~6000 chars of redacted JSON (oldest rows trimmed first)."""
     now = time.time() if now is None else now
@@ -311,9 +328,12 @@ def evidence(con, cfg: dict, inc, now: float | None = None, live: dict | None = 
             nvr.append({"key": r["ip"], **info})
     tl, times = _timeline(con, inc, now)
     pmac, pip = profile.subject(inc)
+    dst = profile.dst_of(con, inc)
     ev = {
         **tl,
         **({"profile": profile.describe(con, cfg, pip, pmac)} if pmac or pip else {}),
+        **({"profile_dst": profile.describe_dst(con, cfg, dst)} if dst else {}),
+        **({"block": _block(con, now, inc)} if inc["rule"] == "public_to_home" else {}),
         "incident": {k: inc[k] for k in ("id", "rule", "title", "count", "status")} | {"created": _iso(inc["created"])},
         "events": events,
         "devices": devices,

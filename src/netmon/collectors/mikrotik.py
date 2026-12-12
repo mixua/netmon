@@ -26,6 +26,18 @@ IOT_DST = (
     ":foreach a in=[/ip firewall address-list find where list=%s] do={:put [/ip firewall address-list get $a address]}"
 )
 
+# block/log rules of the public -> home bridge: disabled|packets|bytes|position (read-only)
+_FW_ROW = (
+    ' do={:local i ""; :do {:set i [:find [/ip firewall filter find] $r]} on-error={};'
+    ' :put ("%s|" . [/ip firewall filter get $r disabled] . "|" . [/ip firewall filter get $r packets]'
+    ' . "|" . [/ip firewall filter get $r bytes] . "|" . $i)}'
+)
+FW = (
+    ':foreach r in=[/ip firewall filter find where comment~"public -> home"]' + _FW_ROW % "blk"
+    + ';:foreach r in=[/ip firewall filter find where log-prefix="NM-PUB2HOME"]' + _FW_ROW % "log"
+    + ';:put "END"'
+)  # fmt: skip
+
 MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 
@@ -69,6 +81,26 @@ def parse_nat(out: str) -> set[str]:
     return rules
 
 
+def parse_fw(out: str) -> dict:
+    """{block: {present, enabled, packets, index}, log: {present, packets}} from the FW query output."""
+    rows: dict[str, list] = {"blk": [], "log": []}
+    for ln in out.splitlines():
+        f = (ln.strip().split("|") + [""] * 5)[:5]
+        if f[0] in rows:
+            rows[f[0]].append(f)
+    num = lambda v: int(v) if v.isdigit() else 0  # noqa: E731
+    b, lg = rows["blk"], rows["log"]
+    return {
+        "block": {
+            "present": bool(b),
+            "enabled": any(r[1] == "false" for r in b),
+            "packets": sum(num(r[2]) for r in b),
+            "index": b[0][4] if b else "",
+        },
+        "log": {"present": bool(lg), "packets": sum(num(r[2]) for r in lg)},
+    }
+
+
 def parse(lease_out: str, arp_out: str, home_net: str) -> tuple[dict, set[str], list[tuple[str, str]]]:
     """Returns ({mac: (ip, name)} for home_net, {static lease IPs in home_net}, [(ip, mac)] ARP pairs)."""
     net = ipaddress.ip_network(home_net)
@@ -103,10 +135,11 @@ def parse(lease_out: str, arp_out: str, home_net: str) -> tuple[dict, set[str], 
     return devices, static, arp
 
 
-def collect(cfg: dict) -> tuple[dict, set[str], list[tuple[str, str]], dict[str, set[str]], int, dict[str, set[str]]]:
-    """Returns (devices, static_ips, arp_pairs, {router: nat_rules}, routers_answered, {router: iot_dst_addresses})."""
+def collect(cfg: dict) -> tuple:
+    """Returns (devices, static_ips, arp_pairs, {router: nat_rules}, routers_answered, {router: iot_dst_addresses},
+    {router: fw_state})."""
     mt = cfg["mikrotik"]
-    leases, arps, nat, iot, ok = [], [], {}, {}, 0
+    leases, arps, nat, iot, fw, ok = [], [], {}, {}, {}, 0
     for router in mt["routers"]:
         lo = ssh(router, mt["user"], mt["key"], LEASES)
         ao = ssh(router, mt["user"], mt["key"], ARP)
@@ -114,6 +147,7 @@ def collect(cfg: dict) -> tuple[dict, set[str], list[tuple[str, str]], dict[str,
         nat_ok = no.rstrip().endswith("END")
         no = no.rstrip().removesuffix("END")
         io = ssh(router, mt["user"], mt["key"], IOT_DST % mt["iot_dst_list"] + ';:put "END"')
+        fo = ssh(router, mt["user"], mt["key"], FW)
         ok += bool(lo or ao)
         leases.append(lo)
         arps.append(ao)
@@ -123,8 +157,10 @@ def collect(cfg: dict) -> tuple[dict, set[str], list[tuple[str, str]], dict[str,
             iot[router] = {
                 a for ln in io.rstrip().removesuffix("END").split() if not _in_home(a := ln.strip(), cfg["home_net"])
             }
+        if fo.rstrip().endswith("END"):  # failed read keeps the last stored state
+            fw[router] = parse_fw(fo)
     devices, static, arp = parse("\n".join(leases), "\n".join(arps), cfg["home_net"])
-    return devices, static, arp, nat, ok, iot
+    return devices, static, arp, nat, ok, iot, fw
 
 
 def host(router: str, user: str, key: str | None, mac: str | None, ip: str | None) -> dict:

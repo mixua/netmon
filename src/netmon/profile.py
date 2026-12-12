@@ -173,11 +173,36 @@ def subject(inc) -> tuple[str | None, str | None]:
     return (None, s) if ai._IP.fullmatch(s) else (None, None)
 
 
+def dst_of(con, inc) -> str | None:
+    """Destination IP of the incident's latest event that has one (two-party incidents)."""
+    for r in con.execute("SELECT data FROM events WHERE incident_id = ? ORDER BY id DESC LIMIT 20", (inc["id"],)):
+        try:
+            if d := json.loads(r["data"] or "{}").get("dst"):
+                return d
+        except (ValueError, AttributeError):
+            pass
+    return None
+
+
+def describe_dst(con, cfg: dict, ip: str) -> dict:
+    """Profile of the target: it sits in the owner's net, so the directory 'neighbour' guess is dropped."""
+    p = describe(con, cfg, ip)
+    if p["zone"] == "neighbors" and not cfg["zones"].get("neighbors"):
+        p |= {"zone": "home", "zone_label": ZONES["home"][0], "zone_meaning": ZONES["home"][1]}
+    return p
+
+
+def _short(p: dict) -> str:
+    return f"{p['emoji']} {p['kind'].split(' (')[0]} · {p['zone_label']}".rstrip(" ·")
+
+
 def incident_line(con, cfg: dict, inc) -> str:
     mac, ip = subject(inc)
     if not (mac or ip):
         return ""
     try:
+        if dst := dst_of(con, inc):
+            return f"↗ джерело: {_short(describe(con, cfg, ip, mac))} ⇢ ціль: {_short(describe_dst(con, cfg, dst))}"
         return line(con, cfg, ip, mac)
     except Exception:  # a profile must never block an alert
         log.exception("profile line failed")

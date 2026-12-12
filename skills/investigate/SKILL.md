@@ -41,6 +41,15 @@ Playbooks by rule (times are local):
   subscriber is expected; an unknown one behind the bridge means someone connected another device or router.
 - router_login / router_login_failure / syslog rules: check source IP zone and `syslog_lines` for the same source.
   Own device on home net at a plausible time = normal; public/neighbour source or many failures = brute force.
+- public_to_home (subscriber network -> owner's net; `profile` = source, `profile_dst` = target, `block` = router rule
+  state): if `block.verdict` is "заблоковано", say plainly the router dropped the connection, risk 1-2, and do NOT
+  suggest restricting access. If "НЕ заблоковано": risk 4+, tell the owner to restore the router's drop rule.
+  "невідомо": say the rule state is unverified. Judge by the destination port (`events` dport), count and source:
+  7680 Windows Delivery Optimization: neighbour Windows PCs think they share the LAN because of the shared public IP;
+  harmless, fix by disabling "Allow downloads from other PCs" on the target PC.
+  5353 mDNS, 1900 SSDP, 3702 WS-Discovery, 137-139/445 SMB/NetBIOS = noisy discovery, risk 1.
+  3389 RDP, 22 SSH, 23 Telnet, 5900 VNC, 8291 Winbox, 80/443/554 to cameras = targeted access: higher risk even if
+  blocked when repeated from one source.
 
 Answer in Ukrainian, plain text without markdown. SHORT: 600 characters is ideal, 800 the maximum. Sections:
 Що сталося — 1-2 sentences.

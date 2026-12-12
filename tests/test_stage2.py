@@ -317,3 +317,111 @@ def test_iot_dests(con, monkeypatch):
     assert mikrotik.collect(cfg)[5] == {"r": {"198.51.100.9"}}  # home_net address ignored
     replies["IOT"] = "198.51.100.9\n"  # no END marker
     assert mikrotik.collect(cfg)[5] == {}
+
+
+FW_OUT = "blk|false|56|3360|7\nlog|false|56|3360|6\nEND\n"
+
+
+def test_parse_fw_and_failed_read_keeps_old(con, monkeypatch):
+    st = mikrotik.parse_fw(FW_OUT)
+    assert st["block"] == {"present": True, "enabled": True, "packets": 56, "index": "7"}
+    assert st["log"] == {"present": True, "packets": 56}
+    gone = mikrotik.parse_fw("END")
+    assert not gone["block"]["present"] and not gone["log"]["present"]
+    assert not mikrotik.parse_fw("blk|true|0|0|7\nEND")["block"]["enabled"]
+    cfg = {**CFG, "mikrotik": {"user": "m", "key": None, "routers": ["r"], "iot_dst_list": "L"}}
+    replies = {"fw": FW_OUT}
+    monkeypatch.setattr(
+        mikrotik, "ssh", lambda r, u, k, cmd: replies["fw"] if "public -> home" in cmd else "x|192.0.2.9|true|n"
+    )
+    assert mikrotik.collect(cfg)[6]["r"]["block"]["packets"] == 56
+    replies["fw"] = ""  # failed read: nothing new
+    assert mikrotik.collect(cfg)[6] == {}
+    pipeline.update_fw(con, {"r": st}, T0)
+    pipeline.update_fw(con, {}, T0 + 1)
+    assert pipeline.fw_state(con, "r", T0 + 10)["block"]["enabled"]
+    assert pipeline.fw_state(con, "r", T0 + 7300) is None  # stale
+
+
+FW_LINE = "firewall,info NM-PUB2HOME forward: in:a out:b, src-mac 00:00:5E:00:53:77, proto TCP (SYN), "
+
+
+def p2h(con, port=7680, i=0, dst="192.0.2.13"):
+    return sys(con, f"{FW_LINE}198.51.100.20:51000->{dst}:{port}, len 60", i)
+
+
+def fw(con, block, enabled=True, t=0):
+    st = {"block": {"present": block, "enabled": enabled, "packets": 5}, "log": {"present": True, "packets": 5}}
+    pipeline.update_fw(con, {"192.0.2.1": st}, T0 + t)
+
+
+def test_p2h_severity_and_title(con):
+    p2h(con)
+    r = con.execute("SELECT * FROM incidents").fetchone()
+    assert r["severity"] == "high" and "(" not in r["title"].split(":")[0]  # unknown: plain
+    con.execute("DELETE FROM incidents")
+    fw(con, True)
+    p2h(con, i=1)
+    r = con.execute("SELECT * FROM incidents").fetchone()
+    assert r["severity"] == "medium" and "(заблоковано роутером)" in r["title"]
+    con.execute("DELETE FROM incidents")
+    fw(con, True, enabled=False)
+    p2h(con, i=2)
+    r = con.execute("SELECT * FROM incidents").fetchone()
+    assert r["severity"] == "high" and "НЕ ЗАБЛОКОВАНО" in r["title"]
+
+
+@pytest.fixture
+def tg(monkeypatch):
+    calls = []
+    monkeypatch.setenv("NETMON_TELEGRAM_TOKEN", "tok")
+
+    def post(url, json, timeout):
+        calls.append((url.rsplit("/", 1)[1], json))
+        return httpx.Response(
+            200, json={"result": {"message_id": 100 + len(calls)}}, request=httpx.Request("POST", url)
+        )
+
+    monkeypatch.setattr(httpx, "post", post)
+    return calls
+
+
+def test_p2h_aggregates_and_edits_rate_limited(con, tg):
+    cfg = {**CFG, "notify": {**CFG["notify"], "mode": "telegram", "telegram_chat_id": "1"}}
+    fw(con, True)
+    for i, port in enumerate((7680, 7680, 5353)):
+        pipeline.handle_syslog(con, cfg, "192.0.2.1", f"{FW_LINE}198.51.100.20:5->192.0.2.13:{port}, len 60", T0 + i)
+    assert con.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 1
+    inc = con.execute("SELECT * FROM incidents").fetchone()
+    assert inc["count"] == 3 and inc["title"].endswith("— 3 спроб, порти 5353,7680")
+    assert [c[0] for c in tg] == ["sendMessage"]  # edits suppressed within 10 min
+    pipeline.handle_syslog(con, cfg, "192.0.2.1", f"{FW_LINE}198.51.100.20:5->192.0.2.13:7680, len 60", T0 + 700)
+    assert [c[0] for c in tg] == ["sendMessage", "editMessageText"]
+    assert "4 спроб" in tg[1][1]["text"]
+
+
+def test_p2h_blocked_to_unblocked_sends_reply(con, tg):
+    cfg = {**CFG, "notify": {**CFG["notify"], "mode": "telegram", "telegram_chat_id": "1"}}
+    fw(con, True)
+    pipeline.handle_syslog(con, cfg, "192.0.2.1", f"{FW_LINE}198.51.100.20:5->192.0.2.13:7680, len 60", T0)
+    fw(con, False, t=10)
+    pipeline.handle_syslog(con, cfg, "192.0.2.1", f"{FW_LINE}198.51.100.20:5->192.0.2.13:7680, len 60", T0 + 20)
+    assert [c[0] for c in tg] == ["sendMessage", "sendMessage"]
+    assert tg[1][1]["reply_parameters"]["message_id"] == 101 and "НЕ ЗАБЛОКОВАНО" in tg[1][1]["text"]
+    assert con.execute("SELECT severity FROM incidents").fetchone()[0] == "high"
+
+
+def test_p2h_profile_and_evidence(con):
+    from netmon import investigate, profile
+
+    fw(con, True)
+    p2h(con)
+    inc = con.execute("SELECT * FROM incidents").fetchone()
+    cfg = {**CFG, "zones": {**CFG["zones"], "neighbors": []}}
+    text = profile.incident_line(con, cfg, inc)
+    assert text.startswith("↗ джерело:") and "⇢ ціль:" in text and text.endswith("дім")
+    ev = investigate.evidence(con, cfg, inc, now=T0 + 60)
+    assert ev["profile_dst"]["zone_label"] == "дім" and ev["profile_dst"]["zone_meaning"]
+    assert ev["block"]["verdict"] == "заблоковано" and ev["block"]["log_packets"] == 5
+    con.execute("DELETE FROM device_info")
+    assert investigate.evidence(con, cfg, inc, now=T0 + 60)["block"]["verdict"] == "невідомо"

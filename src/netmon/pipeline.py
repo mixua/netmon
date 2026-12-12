@@ -234,6 +234,71 @@ def update_arp(con, cfg: dict, arp: list[tuple[str, str]], static: set[str], now
     return raised
 
 
+def update_fw(con, fw: dict, now: float) -> None:
+    for router, st in fw.items():
+        con.execute(
+            "INSERT INTO device_info (ip, info, last_seen) VALUES (?, ?, ?)"
+            " ON CONFLICT (ip) DO UPDATE SET info = excluded.info, last_seen = excluded.last_seen",
+            (f"fw:{router}", json.dumps({**st, "ts": int(now)}), int(now)),
+        )
+
+
+def fw_state(con, router: str, now: float) -> dict | None:
+    """Last stored block/log rule state of a router if fresher than 2 h."""
+    row = con.execute("SELECT info FROM device_info WHERE ip = ?", (f"fw:{router}",)).fetchone()
+    st = json.loads(row["info"]) if row else None
+    return st if st and now - st.get("ts", 0) < 7200 else None
+
+
+def _pub2home(con, cfg, src: str, sip: str, data: dict, names: dict, now: float | None) -> str:
+    """One incident per source IP per 24 h; repeats update the title and edit the first Telegram message."""
+    now = time.time() if now is None else now
+    st = fw_state(con, src, now)
+    blocked = bool(st["block"]["present"] and st["block"]["enabled"]) if st else None
+    data |= {"blocked": blocked, "router": src}
+    dst, dport = data["dst"], data["dport"]
+    head = {True: " (заблоковано роутером)", False: " (НЕ ЗАБЛОКОВАНО!)", None: ""}[blocked]
+    title = f"Публічна мережа → домашня{head}: {sip} → {db.name_of(con, dst, names)}:{dport}"
+    sev = "medium" if blocked else "high"
+    prev = con.execute(
+        "SELECT e.data FROM events e JOIN incidents i ON i.id = e.incident_id WHERE i.key = ? AND i.status = 'open' "
+        "AND i.last_seen >= ? ORDER BY e.id DESC LIMIT 1",
+        (f"public_to_home:{sip}", now - 86400),
+    ).fetchone()
+    was_blocked = json.loads(prev["data"]).get("blocked") if prev else None
+    inc_id, new = db.record(
+        con, source="syslog", kind="public_to_home", subject=sip, data=data, severity=sev, title=title,
+        window=86400, now=now,
+    )  # fmt: skip
+    last = f"pub2home_edit:{inc_id}"
+    if new:
+        notify(con, cfg, inc_id)
+        con.execute("INSERT OR REPLACE INTO ai_state (key, value) VALUES (?, ?)", (last, str(now)))
+        return inc_id
+    ev = [json.loads(r[0]) for r in con.execute("SELECT data FROM events WHERE incident_id = ?", (inc_id,))]
+    ports = sorted({e["dport"] for e in ev if e.get("dport")}, key=int)
+    n = len(ev)
+    title += f" — {n} спроб, порти {','.join(ports)}"
+    switched = was_blocked and blocked is False
+    con.execute("UPDATE incidents SET title = ? WHERE id = ?", (title, inc_id))
+    if sev == "high":  # never downgrade
+        con.execute("UPDATE incidents SET severity = 'high' WHERE id = ?", (inc_id,))
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    mids = [r[0] for r in con.execute("SELECT message_id FROM tg_messages WHERE incident_id = ? ORDER BY 1", (inc_id,))]
+    if switched:
+        text = _text(cfg, inc, con=con).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
+        if mid := _send(cfg, text, inc_id, _keyboard(inc_id, inc["rule"]), reply_to=mids[0] if mids else None):
+            if type(mid) is int:
+                con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
+            con.execute("INSERT OR REPLACE INTO ai_state (key, value) VALUES (?, ?)", (last, str(now)))
+    elif mids:
+        row = con.execute("SELECT value FROM ai_state WHERE key = ?", (last,)).fetchone()
+        if not row or now - float(row[0]) >= 600:
+            if _edit(cfg, mids[-1], _text(cfg, inc, con=con), _keyboard(inc_id, inc["rule"])):
+                con.execute("INSERT OR REPLACE INTO ai_state (key, value) VALUES (?, ?)", (last, str(now)))
+    return inc_id
+
+
 def update_forwards(con, cfg: dict, nat: dict[str, set[str]], now: float) -> list[str]:
     raised = []
     for router, rules in nat.items():
@@ -618,7 +683,8 @@ def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
             log.exception("%s collector failed", name)
 
     def do_mikrotik():
-        devices, st, arp, nat, ok, iot = mikrotik.collect(cfg)
+        devices, st, arp, nat, ok, iot, fw = mikrotik.collect(cfg)
+        update_fw(con, fw, now)
         static.update(st)
         if ok and devices:
             raised.extend(update_devices(con, cfg, devices, now))
@@ -678,8 +744,7 @@ def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) 
         sip, _, dst, dport = m.groups()
         mac, proto = syslog.SRC_MAC.search(msg), syslog.PROTO.search(msg)
         data = {"src_mac": mac and mac.group(1), "proto": proto and proto.group(1), "dst": dst, "dport": dport}
-        title = f"Публічна мережа → домашня: {sip} → {db.name_of(con, dst, names)}:{dport}"
-        return _raise(con, cfg, kind="public_to_home", subject=sip, data=data, severity="high", title=title, **kw)
+        return _pub2home(con, cfg, src, sip, data, names, now)
     if (m := syslog.ASSIGNED.search(msg)) and m.group(1) in sc["home_dhcp_servers"]:
         ip, mac = m.group(2), m.group(3).upper()
         try:
