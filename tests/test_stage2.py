@@ -485,7 +485,7 @@ def test_iot_new_destination_names_the_device(con, tmp_path):
     assert "Телефон" in text and "https://billing.example/u?id=7" in text  # the device, not the router
     assert pipeline.handle_syslog(con, cfg, r, IOT_LINE + "192.0.2.68:5->17.57.146.22:5223, len 64", T0 + 9) is None
     assert pipeline.handle_syslog(con, cfg, r, IOT_LINE + "192.0.2.68:5->255.255.255.0:80, len 64", T0 + 9) is None
-    con.execute("INSERT INTO iot_dests VALUES (?, '', ?, ?)", (r, T0, T0))  # baseline exists: poll stays silent
+    assert pipeline.update_iot_dests(con, cfg, {r: {"8.8.8.8"}}, T0 + 30) == []  # syslog rows are no baseline
     assert pipeline.update_iot_dests(con, cfg, {r: {"17.57.146.22", "8.8.4.4", "10.255.0.0"}}, T0 + 60) == []
 
 
