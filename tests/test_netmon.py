@@ -85,6 +85,13 @@ def test_ports_follow_the_device(con):
     assert len(pipeline.update_ports(con, CFG, {("192.0.2.30", 23), ("192.0.2.30", 5000)}, T0 + 5)) == 1
 
 
+def test_ports_mac_learned_later(con):
+    assert pipeline.update_ports(con, CFG, {("192.0.2.30", 23)}, T0) == []  # MAC unknown: stored under the IP
+    con.execute("INSERT INTO dhcp_leases VALUES ('192.0.2.30', '00:00:5E:00:53:21', ?)", (T0 + 1,))
+    assert pipeline.update_ports(con, CFG, {("192.0.2.30", 23)}, T0 + 2) == []
+    assert len(pipeline.update_ports(con, CFG, {("192.0.2.30", 23), ("192.0.2.30", 80)}, T0 + 3)) == 1
+
+
 def test_syslog_rules_and_merge(con):
     lines = [syslog.parse_file_line(ln) for ln in (FX / "router.log").read_text().splitlines()]
     ids = [pipeline.handle_syslog(con, CFG, src, msg, now=T0 + i) for i, (src, msg) in enumerate(lines)]
