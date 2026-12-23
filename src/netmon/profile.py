@@ -5,7 +5,7 @@ import logging
 import re
 import time
 
-from . import ai, config, directory, inventory, pipeline
+from . import ai, config, db, directory, inventory, pipeline
 
 log = logging.getLogger("netmon")
 OUI_FILE = "/usr/share/nmap/nmap-mac-prefixes"
@@ -88,14 +88,9 @@ def _kind(cfg, host: str, ip, mac, ports: set, nvr_ips: set) -> tuple:
 
 
 def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> dict:
-    mac = mac.upper() if mac else None
-    d = con.execute(
-        "SELECT mac, ip, name FROM devices WHERE mac = ? OR ip = ? ORDER BY mac = ? DESC, last_seen DESC",
-        (mac, ip, mac),
-    ).fetchone()
-    w = con.execute(
-        "SELECT mac, ip FROM wifi_clients WHERE mac = ? OR ip = ? ORDER BY last_seen DESC", (mac, ip)
-    ).fetchone()
+    mac = mac.upper() if mac else db.current_mac(con, ip) if ip else None  # not an earlier holder of a reused IP
+    d = con.execute("SELECT mac, ip, name FROM devices WHERE mac = ?", (mac,)).fetchone()
+    w = con.execute("SELECT mac, ip FROM wifi_clients WHERE mac = ? ORDER BY last_seen DESC", (mac,)).fetchone()
     e = (directory.by_mac(cfg, mac) if mac else None) or (directory.by_ip(cfg, ip) if ip else None)  # billing
     mac = mac or (d and d["mac"]) or (w and w["mac"]) or (e and e.get("mac")) or None
     ip = ip or (d and d["ip"]) or (w and w["ip"]) or None
@@ -169,10 +164,11 @@ def line(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> str:
 
 
 def subject(inc) -> tuple[str | None, str | None]:
-    """(mac, ip) when the incident subject is a MAC or an IP (also 'ip:mac'), else (None, None)."""
+    """(mac, ip) when the incident subject is a MAC or an IP (also 'ip:mac', 'user@ip'), else (None, None)."""
     s = inc["key"].split(":", 1)[1]
     if m := _MAC.search(s):
         return m.group(0).upper(), None
+    s = s.rsplit("@", 1)[-1]  # router_login: the suspect is where the login came from
     return (None, s) if ai._IP.fullmatch(s) else (None, None)
 
 
