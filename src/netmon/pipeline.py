@@ -35,10 +35,11 @@ def display_names(con, cfg: dict) -> dict:
     """ip -> name for people: billing name (while the billed MAC holds the IP) > DHCP name > config names."""
     seen, out = {}, dict(cfg["names"])
     if con is not None:
-        for r in con.execute("SELECT ip, mac, name FROM devices WHERE ip != '' ORDER BY last_seen"):
+        for r in con.execute("SELECT ip, mac FROM devices WHERE ip != '' ORDER BY last_seen"):
             seen[r["ip"]] = r["mac"]
-            if r["name"] and r["name"] != r["ip"]:
-                out[r["ip"]] = r["name"]
+        for ip in seen:
+            if name := db.current_name(con, ip):  # not the name of a device that has left this IP
+                out[ip] = name
     for e in directory.load(cfg):
         if e["ip"] and e.get("name") and (not e["mac"] or seen.get(e["ip"], e["mac"]) == e["mac"]):
             out[e["ip"]] = e["name"]
@@ -62,11 +63,26 @@ def display(cfg: dict, text: str, con=None) -> str:
     return _BARE_IP.sub(lambda m: f"{names[m.group(1)]} ({m.group(1)})" if m.group(1) in names else m.group(1), text)
 
 
+TG_RETRY_DELAYS = (2, 5)  # seconds between attempts after a connection failure
+
+
+def tg_post(method: str, body: dict, timeout: float = 15) -> httpx.Response:
+    """POST to the Bot API; retries only failed connections (the request never left, so no duplicates)."""
+    token = os.environ.get("NETMON_TELEGRAM_TOKEN")
+    for delay in (*TG_RETRY_DELAYS, None):
+        try:
+            return httpx.post(f"https://api.telegram.org/bot{token}/{method}", json=body, timeout=timeout)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if delay is None:
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def _send(cfg: dict, text: str, what: str, markup=None, reply_to: int | None = None, chat: str | None = None):
     """Telegram message_id (int), True in log mode, None on failure."""
     text, mid = display(cfg, text), True
     if cfg["notify"]["mode"] == "telegram":
-        token = os.environ.get("NETMON_TELEGRAM_TOKEN")
         chat = chat or os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
         body = {"chat_id": chat, "text": text[:4000]}
         if markup:
@@ -74,7 +90,7 @@ def _send(cfg: dict, text: str, what: str, markup=None, reply_to: int | None = N
         if reply_to:
             body["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
         try:
-            r = httpx.post(f"https://api.telegram.org/bot{token}/sendMessage", json=body, timeout=15)
+            r = tg_post("sendMessage", body)
             r.raise_for_status()
             mid = r.json()["result"]["message_id"]
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
@@ -96,13 +112,12 @@ def _edit(cfg: dict, message_id: int, text: str, markup=None, chat: str | None =
     if cfg["notify"]["mode"] != "telegram":
         log.warning("ALERT (update) %s", text)
         return True
-    token = os.environ.get("NETMON_TELEGRAM_TOKEN")
     chat = chat or os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
     body = {"chat_id": chat, "message_id": message_id, "text": text[:4000]}
     if markup:
         body["reply_markup"] = markup
     try:
-        httpx.post(f"https://api.telegram.org/bot{token}/editMessageText", json=body, timeout=15).raise_for_status()
+        tg_post("editMessageText", body).raise_for_status()
     except (httpx.HTTPError, ValueError) as e:
         desc = ""
         if isinstance(e, httpx.HTTPStatusError):
@@ -127,16 +142,29 @@ def _keyboard(inc_id: str, rule: str | None = None) -> dict:
     return {"inline_keyboard": [[{"text": t, "callback_data": f"{c}:{inc_id}"} for t, c in btn]]}
 
 
+def admin_link(con, cfg: dict, inc) -> str | None:
+    """Billing admin page of the incident's device (directory.admin_url with {id}/{mac}), when billing knows its MAC."""
+    tpl = cfg["directory"].get("admin_url")
+    mac, ip = profile.subject(inc)
+    if not tpl or not (mac or ip):
+        return None
+    mac = mac or db.current_mac(con, ip)  # whoever holds the IP now, not a previous owner of a reused IP
+    e = directory.by_mac(cfg, mac) if mac else None
+    return tpl.format(id=e["id"], mac=e["mac"]) if e and e.get("id") is not None else None
+
+
 def _text(cfg: dict, inc, extra: str = "", con=None) -> str:
     text = f"{cfg['notify'].get('prefix', '')}{inc['id']} [{inc['severity']}] {inc['title']}"
     if con is not None and (prof := profile.incident_line(con, cfg, inc)):
         text += "\n" + prof
+    if con is not None and (url := admin_link(con, cfg, inc)):
+        text += "\n🔗 Білінг: " + url
     if inc["ai_risk"] is not None:
         text += f"\n🤖 Ризик {inc['ai_risk']}/5: {inc['ai_summary']}\n➡️ {inc['ai_next']}\n💲${inc['ai_cost']:.4f}"
     return text + extra
 
 
-def notify(con, cfg: dict, inc_id: str) -> None:
+def notify(con, cfg: dict, inc_id: str, extra: str = "") -> None:
     inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
     if not inc["notified"] and inc["ai_risk"] is None and ai.enabled(cfg):  # first alert only, not escalations
         try:
@@ -144,10 +172,24 @@ def notify(con, cfg: dict, inc_id: str) -> None:
         except Exception:  # AI must never block an alert
             log.exception("ai triage %s crashed", inc_id)
         inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    if mid := _send(cfg, _text(cfg, inc, con=con), inc_id, _keyboard(inc_id, inc["rule"])):
+    if mid := _send(cfg, _text(cfg, inc, extra, con=con), inc_id, _keyboard(inc_id, inc["rule"])):
         con.execute("UPDATE incidents SET notified = 1 WHERE id = ?", (inc_id,))
         if type(mid) is int:  # lets the bot map replies/buttons back to the incident
             con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
+
+
+def resend_pending(con, cfg: dict, now: float | None = None, min_age: int = 120, max_age: int = 86400) -> list[str]:
+    """Re-send open incidents whose first alert never got through (e.g. a network blip), so none is lost."""
+    now = now or time.time()
+    rows = con.execute(
+        "SELECT id, created FROM incidents WHERE notified = 0 AND status = 'open' AND created BETWEEN ? AND ?"
+        " ORDER BY created",
+        (now - max_age, now - min_age),
+    ).fetchall()
+    for r in rows:
+        late = time.strftime("%d.%m %H:%M", time.localtime(r["created"]))
+        notify(con, cfg, r["id"], f"\n⏱ Із запізненням: інцидент від {late}, тоді Telegram був недоступний")
+    return [r["id"] for r in rows]
 
 
 def _raise(con, cfg, **kw) -> str:

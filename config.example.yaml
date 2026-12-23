@@ -64,6 +64,7 @@ ai:                                   # optional; key in NETMON_OPENROUTER_KEY
 directory:                            # optional subscriber list, JSON written by a private exporter:
   file: null                          # {"generated": <unix ts>, "entries": [{"mac": "00:00:5E:00:53:10",
   max_age: 86400                      #   "ip": "192.0.2.50", "name": "Ivanov", "address": "Street 1", "active": true}]}
+  admin_url: null                     # e.g. https://billing.example/admin/edit?uid={id}: alert link ({id} or {mac})
 
 mqtt:                                 # `netsec ha`: Home Assistant sensors; NETMON_MQTT_USER / NETMON_MQTT_PASSWORD
   host: 192.0.2.4                     # null disables
@@ -75,3 +76,9 @@ notify:
   telegram_chat_id: null # or NETMON_TELEGRAM_CHAT_ID; a channel id (-100...) works too
   telegram_owner_id: null # or NETMON_TELEGRAM_OWNER_ID: only this user commands the bot (DM); needed for a channel
   prefix: ""             # e.g. "[SHADOW] "
+inventory:
+  file: null          # owner device list (e.g. HA device registry export), see README
+  max_age: 86400
+
+profile:
+  iot_wifi_only: false  # true: IoT devices not seen on a watched AP are shown as Wi-Fi, never guessed as cable
