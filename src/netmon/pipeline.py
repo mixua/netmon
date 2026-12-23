@@ -25,7 +25,16 @@ def _names(con, cfg: dict) -> dict:
         for e in directory.load(cfg)
         if e["ip"] and e.get("active", True) and (not e["mac"] or seen.get(e["ip"], e["mac"]) == e["mac"])
     }
-    return {**subs, **cfg["names"]}
+    return {**_dhcp_names(con, cfg), **subs, **cfg["names"]}
+
+
+def _dhcp_names(con, cfg: dict) -> dict:
+    """ip -> name billing learned for the MAC that holds the IP now (devices with private MACs have no other name)."""
+    return {
+        e["ip"]: e["dhcp_name"]
+        for e in directory.load(cfg)
+        if e["ip"] and e.get("dhcp_name") and db.current_mac(con, e["ip"]) == e["mac"]
+    }
 
 
 _BARE_IP = re.compile(r"(?<![\d.(])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")  # not already "name (ip)"
@@ -40,6 +49,7 @@ def display_names(con, cfg: dict) -> dict:
         for ip in seen:
             if name := db.current_name(con, ip):  # not the name of a device that has left this IP
                 out[ip] = name
+        out |= {ip: n for ip, n in _dhcp_names(con, cfg).items() if ip not in out}
     for e in directory.load(cfg):
         if e["ip"] and e.get("name") and (not e["mac"] or seen.get(e["ip"], e["mac"]) == e["mac"]):
             out[e["ip"]] = e["name"]
@@ -881,6 +891,8 @@ def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) 
             in_home = ipaddress.ip_address(ip) in ipaddress.ip_network(cfg["home_net"])
         except ValueError:
             in_home = False
+        if in_home and syslog.MAC_OK.match(mac):  # who holds the IP, private MACs included
+            con.execute("INSERT OR REPLACE INTO dhcp_leases VALUES (?, ?, ?)", (ip, mac, int(now or time.time())))
         if in_home and syslog.MAC_OK.match(mac) and not mikrotik.is_randomized(mac):
             empty = con.execute("SELECT COUNT(*) FROM devices").fetchone()[0] == 0
             return _upsert_device(con, cfg, mac, ip, ip, now or time.time(), empty)

@@ -496,3 +496,21 @@ def test_iot_poll_without_source_does_not_blame_router(con):
     inc = con.execute("SELECT * FROM incidents WHERE id = ?", (i,)).fetchone()
     assert "17.1.2.3 (Apple)" in inc["title"] and pipeline.profile.incident_line(con, CFG, inc) == ""
     assert pipeline.admin_link(con, {**CFG, "directory": {"admin_url": "x{id}"}}, inc) is None
+
+
+def test_router_login_names_the_current_holder(con, tmp_path):
+    f, ip, old, new = tmp_path / "dir.json", "192.0.2.79", "00:00:5E:00:53:41", "02:00:5E:00:53:42"
+    ent = [
+        {"id": 1, "mac": old, "ip": ip, "name": "", "dhcp_name": "DESKTOP-1", "active": False},
+        {"id": 2, "mac": new, "ip": ip, "name": "", "dhcp_name": "My-MacBook", "active": False},
+    ]
+    f.write_text(json.dumps({"generated": 9e9, "entries": ent}))
+    cfg = {**CFG, "directory": {**CFG.get("directory", {}), "file": str(f), "admin_url": "https://b.example/{id}"}}
+    con.execute("INSERT INTO devices VALUES (?, ?, 'DESKTOP-1', ?, ?, 'mikrotik')", (old, ip, T0 - 900000, T0 - 800000))
+    r = "192.0.2.1"
+    assert pipeline.handle_syslog(con, cfg, r, f"dhcp,info defconf assigned {ip} to {new}", T0 - 60) is None
+    i = pipeline.handle_syslog(con, cfg, r, f"system,info,account user admin logged in from {ip} via ssh", T0)
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (i,)).fetchone()
+    text = pipeline.display(cfg, pipeline._text(cfg, inc, con=con), con)
+    assert f"My-MacBook ({ip})" in text and "DESKTOP-1" not in text
+    assert "💻" in text and "https://b.example/2" in text

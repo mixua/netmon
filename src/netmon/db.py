@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_incident ON events (incident_id);
 CREATE TABLE IF NOT EXISTS arp_watch (ip TEXT PRIMARY KEY, mac TEXT, last_seen INTEGER);
+CREATE TABLE IF NOT EXISTS dhcp_leases (ip TEXT PRIMARY KEY, mac TEXT, last_seen INTEGER);
 CREATE TABLE IF NOT EXISTS port_forwards (
   router TEXT, rule TEXT, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (router, rule)
 );
@@ -129,17 +130,23 @@ def record(
 
 
 def _holder(con: sqlite3.Connection, ip: str):
-    """Newest devices row on the IP; None once the IP was seen with another MAC since (IPs get reused)."""
-    row = con.execute("SELECT mac, name, last_seen FROM devices WHERE ip = ? ORDER BY last_seen DESC LIMIT 1", (ip,))
-    row = row.fetchone()
-    if not row:
-        return None
-    moved = con.execute(
-        "SELECT 1 FROM wifi_clients WHERE ip = ? AND upper(mac) != upper(?) AND last_seen > ?"
-        " UNION ALL SELECT 1 FROM arp_watch WHERE ip = ? AND upper(mac) != upper(?) AND last_seen > ? LIMIT 1",
-        (ip, row["mac"], row["last_seen"]) * 2,
+    """(mac, name) of the device seen on the IP last by any source; IPs get reused, private MACs count too."""
+    row = con.execute(
+        "SELECT upper(mac) mac, last_seen FROM devices WHERE ip = :ip"
+        " UNION ALL SELECT upper(mac), last_seen FROM wifi_clients WHERE ip = :ip"
+        " UNION ALL SELECT upper(mac), last_seen FROM arp_watch WHERE ip = :ip"
+        " UNION ALL SELECT upper(mac), last_seen FROM dhcp_leases WHERE ip = :ip ORDER BY last_seen DESC LIMIT 1",
+        {"ip": ip},
     ).fetchone()
-    return None if moved else row
+    if not row or not row["mac"]:
+        return None
+    name = con.execute(
+        "SELECT name FROM (SELECT name, last_seen FROM devices WHERE mac = :m"
+        " UNION ALL SELECT name, last_seen FROM wifi_clients WHERE mac = :m)"
+        " WHERE name != '' AND name != :ip ORDER BY last_seen DESC LIMIT 1",
+        {"m": row["mac"], "ip": ip},
+    ).fetchone()
+    return {"mac": row["mac"], "name": name["name"] if name else ""}
 
 
 def current_mac(con: sqlite3.Connection, ip: str) -> str | None:
