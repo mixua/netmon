@@ -446,6 +446,35 @@ def test_resend_pending_after_outage(con, monkeypatch):
     assert pipeline.resend_pending(con, cfg, now=T0 + 700) == []
 
 
+def test_resend_gives_up_on_permanent_refusal(con, monkeypatch, caplog):
+    sent, asked = [], []
+
+    def refuse(url, json, timeout):
+        sent.append(json)
+        body = {"description": "Bad Request: chat not found"}
+        return httpx.Response(400, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setenv("NETMON_TELEGRAM_TOKEN", "tok")
+    monkeypatch.setattr(httpx, "post", refuse)
+    monkeypatch.setattr(pipeline.ai, "enabled", lambda cfg: True)
+    monkeypatch.setattr(pipeline.ai, "triage", lambda *a, **k: asked.append(1))  # always fails: no rating stored
+    inc = incident(con)
+    tries = [t for t in range(180, 86000, 60) if pipeline.resend_pending(con, TG, now=T0 + t)]  # the bot, every minute
+    gaps = [b - a for a, b in zip(tries, tries[1:], strict=False)]
+    assert len(sent) == len(tries) == 5 and gaps == [300, 1800, 7200, 21600]
+    assert len(asked) == 1  # one model call for all resends
+    assert len([r for r in caplog.records if "given up" in r.getMessage()]) == 1
+
+    other = db.record(
+        con, source="nmap", kind="new_port", subject="192.0.2.77", data={}, severity="medium", title="Інший",
+        window=60, now=T0,
+    )[0]  # fmt: skip
+    monkeypatch.setattr(httpx, "post", _flaky_post(0, sent))
+    assert pipeline.resend_pending(con, TG, now=T0 + 300) == [other]  # others are not affected
+    assert con.execute("SELECT COUNT(*) FROM ai_state WHERE key = ?", (f"resend:{other}",)).fetchone()[0] == 0
+    assert con.execute("SELECT notified FROM incidents WHERE id = ?", (inc,)).fetchone()[0] == 0
+
+
 def test_link_backoff_and_single_outage_error(caplog):
     link, e = bot._Link(), httpx.ConnectError("down")
     assert [link.fail(e, t) for t in (0, 5, 15, 35, 75, 135)] == [5, 10, 20, 40, 60, 60]
