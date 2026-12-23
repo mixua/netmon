@@ -399,3 +399,81 @@ def test_deep_callback_and_command(con, sent, monkeypatch):
     assert [r[0] for r in con.execute("SELECT kind FROM investigations")] == ["deep", "deep"]  # no auto challenge
     bot.handle(con, {**TG}, cb(f"deep:{inc}", user=99, chat=1))  # foreign chat ignored
     assert len(sent) == 2
+
+
+def _flaky_post(fails: int, posted: list):
+    """httpx.post stand-in: `fails` connection errors, then Telegram accepts the message."""
+    state = {"n": 0}
+
+    def post(url, json, timeout):
+        state["n"] += 1
+        if state["n"] <= fails:
+            raise httpx.ConnectError("down")
+        posted.append(json)
+        return httpx.Response(200, json={"result": {"message_id": 70}}, request=httpx.Request("POST", url))
+
+    return post
+
+
+def test_send_retries_connection_errors(con, monkeypatch):
+    posted, waits = [], []
+    monkeypatch.setenv("NETMON_TELEGRAM_TOKEN", "tok")
+    monkeypatch.setattr(pipeline.time, "sleep", waits.append)
+    monkeypatch.setattr(httpx, "post", _flaky_post(2, posted))
+    assert pipeline._send(TG, "x", "t") == 70 and waits == [2, 5]
+    monkeypatch.setattr(httpx, "post", _flaky_post(3, posted))
+    assert pipeline._send(TG, "x", "t") is None  # still down after all retries: reported, not raised
+
+
+def test_resend_pending_after_outage(con, monkeypatch):
+    posted = []
+    monkeypatch.setenv("NETMON_TELEGRAM_TOKEN", "tok")
+    monkeypatch.setattr(pipeline.time, "sleep", lambda s: None)
+    monkeypatch.setattr(httpx, "post", _flaky_post(99, posted))
+    cfg = {**TG, "ai": {**CFG["ai"], "enabled": False}}
+    inc = incident(con)
+    pipeline.notify(con, cfg, incident(con))  # outage: nothing delivered
+    old = db.record(
+        con, source="syslog", kind="new_device", subject="00:00:5E:00:53:0B", data={}, severity="medium",
+        title="Старий", window=60, now=T0 - 2 * 86400,
+    )[0]  # fmt: skip
+    assert pipeline.resend_pending(con, cfg, now=T0 + 60) == []  # too fresh: the first send may still be running
+    monkeypatch.setattr(httpx, "post", _flaky_post(0, posted))
+    assert pipeline.resend_pending(con, cfg, now=T0 + 600) == [inc]  # the 2-day-old one is not resent
+    assert "⏱ Із запізненням" in posted[0]["text"]
+    assert con.execute("SELECT notified FROM incidents WHERE id = ?", (old,)).fetchone()[0] == 0
+    assert con.execute("SELECT notified FROM incidents WHERE id = ?", (inc,)).fetchone()[0] == 1
+    assert pipeline.resend_pending(con, cfg, now=T0 + 700) == []
+
+
+def test_link_backoff_and_single_outage_error(caplog):
+    link, e = bot._Link(), httpx.ConnectError("down")
+    assert [link.fail(e, t) for t in (0, 5, 15, 35, 75, 135)] == [5, 10, 20, 40, 60, 60]
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    link.fail(e, 400)
+    link.fail(e, 460)
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+    link.ok(500)
+    assert "reachable again after 500 s" in caplog.records[-1].getMessage()
+    assert link.fail(e, 600) == 5
+
+
+def test_alert_links_billing_admin_page(con, tmp_path):
+    f = tmp_path / "dir.json"
+    f.write_text(json.dumps({"generated": 9e9, "entries": [{"id": 77, "mac": "00:00:5e:00:53:44", "ip": "192.0.2.9"}]}))
+    url = "https://billing.example/admin/edit?uid={id}"
+    cfg = {**TG, "directory": {"file": str(f), "max_age": 86400, "admin_url": url}}
+    con.execute("INSERT INTO devices VALUES ('00:00:5E:00:53:44', '192.0.2.44', 'PA6', ?, ?, 'mikrotik')", (T0, T0))
+    inc_id = db.record(
+        con, source="nmap", kind="new_port", subject="192.0.2.44", data={"ports": [23]}, severity="medium",
+        title="Новий порт", window=60, now=T0,
+    )[0]  # fmt: skip
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    text = pipeline._text(cfg, inc, con=con)
+    assert "🔗 Білінг: https://billing.example/admin/edit?uid=77" in text  # found by MAC despite the stale billing IP
+    w = "INSERT INTO wifi_clients (ap, mac, ip, name, band, first_seen, last_seen) VALUES (?, ?, ?, '', '5G', ?, ?)"
+    con.execute(
+        w, ("192.0.2.200", "02:00:5E:00:53:45", "192.0.2.44", T0 + 60, T0 + 60)
+    )  # the IP went to another device
+    assert "🔗" not in pipeline._text(cfg, inc, con=con)
+    assert "🔗" not in pipeline._text({**cfg, "directory": {**cfg["directory"], "admin_url": None}}, inc, con=con)

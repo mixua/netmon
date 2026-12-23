@@ -39,6 +39,7 @@ def help_text(cfg: dict) -> str:
         "🔎 Розслідувати — запустити AI-розслідування\n🧠 Глибше — повторити сильнішою моделлю (під звітом)\n\n"
         "Автоматично:\n• кожен новий інцидент отримує оцінку AI (ризик 1–5, наступний крок)\n"
         "• ризик 4–5 → розслідування і друга думка без запиту\n"
+        "• алерт, що не дійшов через збій зв'язку, бот дошле пізніше з позначкою ⏱ (до 24 год)\n"
         f"• бюджет AI: ${b['day']:g}/день, ${b['month']:g}/місяць, ${b['investigation']:g}/розслідування; "
         "на межі AI вимикається, сповіщення йдуть далі\n\n"
         "netmon лише спостерігає: нічого не блокує і не змінює в мережі."
@@ -70,8 +71,7 @@ _ignored: set = set()
 
 
 def _call(method: str, payload: dict, timeout: float = 15) -> dict:
-    token = os.environ.get("NETMON_TELEGRAM_TOKEN")
-    r = httpx.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=timeout)
+    r = pipeline.tg_post(method, payload, timeout=timeout)
     r.raise_for_status()
     return r.json()
 
@@ -303,15 +303,48 @@ def set_menu() -> None:
         log.warning("setMyCommands failed: %s", type(e).__name__)
 
 
+OUTAGE_ERROR_S = 300  # Telegram unreachable this long -> one ERROR line instead of a warning per retry
+
+
+class _Link:
+    """Telegram reachability in the bot loop: blips are warnings with backoff, a long outage is one error."""
+
+    def __init__(self):
+        self.since, self.fails, self.reported = None, 0, False
+
+    def fail(self, e: Exception, now: float) -> float:
+        """Log the failure; returns how long to wait before the next try."""
+        if self.since is None:
+            self.since = now
+        self.fails += 1
+        if self.reported:
+            pass
+        elif now - self.since >= OUTAGE_ERROR_S:
+            self.reported = True
+            log.error("bot: Telegram unreachable for %d s (%s)", now - self.since, type(e).__name__)
+        else:
+            log.warning("bot: %s, retrying", type(e).__name__)  # type only: URLs carry the token
+        return min(5 * 2 ** (self.fails - 1), 60)
+
+    def ok(self, now: float) -> None:
+        if self.reported:
+            log.warning("bot: Telegram reachable again after %d s", now - self.since)
+        self.since, self.fails, self.reported = None, 0, False
+
+
 def run(con, cfg: dict) -> None:
     set_menu()
-    last_auto = 0.0
+    last_auto, link = 0.0, _Link()
     while True:
         try:
             step(con, cfg)
+            link.ok(time.time())
             if time.time() - last_auto >= 60:
                 last_auto = time.time()
+                pipeline.resend_pending(con, cfg)  # Telegram answers again: deliver alerts lost in an outage
                 auto(con, cfg)
+        except httpx.TransportError as e:
+            time.sleep(link.fail(e, time.time()))
         except (httpx.HTTPError, ValueError, KeyError) as e:
             log.error("bot: %s", type(e).__name__)  # type only: URLs carry the token
             time.sleep(5)

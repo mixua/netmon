@@ -128,12 +128,33 @@ def record(
     return inc_id, new
 
 
+def _holder(con: sqlite3.Connection, ip: str):
+    """Newest devices row on the IP; None once the IP was seen with another MAC since (IPs get reused)."""
+    row = con.execute("SELECT mac, name, last_seen FROM devices WHERE ip = ? ORDER BY last_seen DESC LIMIT 1", (ip,))
+    row = row.fetchone()
+    if not row:
+        return None
+    moved = con.execute(
+        "SELECT 1 FROM wifi_clients WHERE ip = ? AND upper(mac) != upper(?) AND last_seen > ?"
+        " UNION ALL SELECT 1 FROM arp_watch WHERE ip = ? AND upper(mac) != upper(?) AND last_seen > ? LIMIT 1",
+        (ip, row["mac"], row["last_seen"]) * 2,
+    ).fetchone()
+    return None if moved else row
+
+
+def current_mac(con: sqlite3.Connection, ip: str) -> str | None:
+    """MAC of the device that holds the IP now."""
+    row = _holder(con, ip)
+    return row["mac"] if row else None
+
+
+def current_name(con: sqlite3.Connection, ip: str) -> str | None:
+    """DHCP name of the device that holds the IP now; None once the IP went to another MAC."""
+    row = _holder(con, ip)
+    return row["name"] if row and row["name"] and row["name"] != ip else None
+
+
 def name_of(con: sqlite3.Connection, ip: str, overrides: dict | None = None) -> str:
     """'name (ip)' if the IP is known, else the bare IP."""
-    name = (overrides or {}).get(ip)
-    if not name:
-        row = con.execute(
-            "SELECT name FROM devices WHERE ip = ? AND name != '' ORDER BY last_seen DESC LIMIT 1", (ip,)
-        ).fetchone()
-        name = row["name"] if row else None
+    name = (overrides or {}).get(ip) or current_name(con, ip)
     return f"{name} ({ip})" if name and name != ip else ip

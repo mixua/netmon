@@ -5,7 +5,7 @@ import logging
 import re
 import time
 
-from . import ai, config, directory, pipeline
+from . import ai, config, directory, inventory, pipeline
 
 log = logging.getLogger("netmon")
 OUI_FILE = "/usr/share/nmap/nmap-mac-prefixes"
@@ -116,6 +116,8 @@ def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> d
     for r in con.execute("SELECT info FROM device_info"):
         nvr_ips.add(json.loads(r["info"]).get("address"))
     emoji, kind = _kind(cfg, host, ip, mac, ports, nvr_ips)
+    if inv := inventory.by_mac(cfg, mac):  # the owner's own registry beats every guess
+        emoji, kind = (IOT[0] if emoji == UNKNOWN[0] else emoji), inventory.label(inv)
 
     # APs are polled hourly, the journal AP every few minutes: judge freshness by each AP's own source
     jap = cfg["ap_journal"]["ap"]
@@ -130,8 +132,9 @@ def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> d
         conn = " ".join(filter(None, ["Wi-Fi", r["band"], names.get(r["ap"], ""), "." + r["ap"].rsplit(".", 1)[-1]]))
         if r["last_seen"] < newest("IS" if r["ap"] == jap else "IS NOT") - 600:
             conn += time.strftime(" (востаннє %d.%m %H:%M)", time.localtime(r["last_seen"]))
-    elif wifi or d:  # radio_macs is no proof of cable: PtP bridges flood every home MAC
-        conn = "кабель"
+    elif emoji == IOT[0] and cfg["profile"]["iot_wifi_only"]:  # owner: no IoT device here has Ethernet
+        conn = "Wi-Fi (точка поза наглядом)"
+    # otherwise unknown: a device missing from the watched APs may sit on an unwatched AP, not on a cable
     firsts = [
         t
         for q, a in (

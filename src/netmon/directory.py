@@ -6,10 +6,10 @@ import os
 import time
 
 log = logging.getLogger("netmon")
-_cache: dict = {}  # path -> (mtime, entries)
+_cache: dict = {}  # (path, key) -> (mtime, entries)
 
 
-def load(cfg: dict) -> list[dict]:
+def load(cfg: dict, key: str = "entries") -> list[dict]:
     path = (cfg.get("directory") or {}).get("file")
     if not path:
         return []
@@ -17,23 +17,23 @@ def load(cfg: dict) -> list[dict]:
         mtime = os.stat(path).st_mtime
     except OSError:
         mtime = None
-    if path in _cache and _cache[path][0] == mtime:
-        return _cache[path][1]
+    if (path, key) in _cache and _cache[path, key][0] == mtime:
+        return _cache[path, key][1]
     entries = []
     try:
         if mtime is None:
             raise OSError("missing")
         with open(path) as f:
             d = json.load(f)
-        for e in d["entries"]:
+        for e in d[key]:
             entries.append({**e, "mac": (e.get("mac") or "").upper(), "ip": e.get("ip") or ""})
-        max_age = cfg["directory"].get("max_age", 86400)
+        max_age = cfg["directory"].get("max_age") or 86400
         if time.time() - float(d.get("generated", 0)) > max_age:
-            log.warning("subscriber directory %s is older than %ss", path, max_age)
+            log.warning("%s file %s is older than %ss", key, path, max_age)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        log.warning("subscriber directory %s unusable: %s", path, e)
+        log.warning("%s file %s unusable: %s", key, path, e)
         entries = []
-    _cache[path] = (mtime, entries)  # warnings fire once per file version
+    _cache[path, key] = (mtime, entries)  # warnings fire once per file version
     return entries
 
 

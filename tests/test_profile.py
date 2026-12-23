@@ -62,7 +62,10 @@ def test_private_mac_wifi_line(con):
 def test_vendor_camera_hostname_unknown_and_ports(con):
     dev(con, ESP, "192.0.2.30")
     assert profile.describe(con, cfg(), mac=ESP)["kind"] == "IoT (Espressif Inc)"
-    assert profile.describe(con, cfg(), mac=ESP)["connection"] == "кабель"
+    assert profile.describe(con, cfg(), mac=ESP)["connection"] == "підключення невідоме"  # absent from APs != cable
+    wifi_only = cfg(profile={"iot_wifi_only": True})
+    assert profile.describe(con, wifi_only, mac=ESP)["connection"] == "Wi-Fi (точка поза наглядом)"
+    assert profile.describe(con, wifi_only, mac="08:00:5E:00:53:98")["connection"] == "підключення невідоме"
     con.execute("INSERT INTO device_info VALUES ('ch0', ?, 1)", (json.dumps({"address": "192.0.2.60"}),))
     assert profile.describe(con, cfg(), ip="192.0.2.60")["kind"] == "камера"
     dev(con, UNK, "192.0.2.70", "Home-iPhone")
@@ -139,3 +142,27 @@ def test_wifi_client_is_not_called_wired(con):
     assert profile.describe(con, c, ip=IP)["connection"] == "Wi-Fi 5G ArcherC80 .200"
     con.execute("UPDATE wifi_clients SET last_seen = ? WHERE mac = ?", (T0 - 9000, PRIV))
     assert "Wi-Fi 5G" in (late := profile.describe(con, c, ip=IP)["connection"]) and "востаннє" in late
+
+
+def test_inventory_names_the_device(con, tmp_path):
+    f = tmp_path / "inv.json"
+    inv = {"manufacturer": "SONOFF", "model": "BASICR2", "name": "Pump", "area": "Garage", "integration": "sonoff"}
+    f.write_text(json.dumps({"generated": time.time(), "devices": [{**inv, "mac": ESP.lower()}]}))
+    c = cfg(inventory={"file": str(f), "max_age": 86400})
+    dev(con, ESP, IP, "ESP_005330")
+    assert profile.describe(con, c, ip=IP)["kind"] == "SONOFF BASICR2 «Pump» (HA: Garage)"
+    assert profile.line(con, c, ip=IP).startswith("🔌 SONOFF BASICR2 «Pump» (HA: Garage) · дім")
+    assert profile.describe(con, cfg(), ip=IP)["kind"] == "IoT"  # no inventory: hostname guess as before
+
+
+def test_reused_ip_drops_the_old_name(con):
+    dev(con, ESP, IP, "espressif")
+    assert db.name_of(con, IP) == f"espressif ({IP})"
+    w = "INSERT INTO wifi_clients (ap, mac, ip, name, band, first_seen, last_seen) VALUES (?, ?, ?, '', '2.4G', ?, ?)"
+    con.execute(w, (AP, PRIV, IP, T0 + 60, T0 + 60))  # a phone took the IP after the ESP left
+    assert db.name_of(con, IP) == IP and IP not in pipeline.display_names(con, cfg())
+    con.execute("UPDATE devices SET last_seen = ? WHERE mac = ?", (T0 + 120, ESP))  # the ESP is back on it
+    assert pipeline.display_names(con, cfg())[IP] == "espressif"
+    dev(con, UNK, IP)  # a newer unnamed lease on the same IP: no stale name either
+    con.execute("UPDATE devices SET last_seen = ? WHERE mac = ?", (T0 + 180, UNK))
+    assert db.name_of(con, IP) == IP

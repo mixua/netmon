@@ -171,12 +171,34 @@ alert titles show `абонент <name>`,
 a new device with a directory MAC is `low`, and radio-bridge MAC alerts name the subscriber. Names and addresses are
 pseudonymised before anything goes to AI: `сусід-N` for neighbours (and `ai.redact`), `пристрій-N` for other directory names. The exporter is site-specific and not part of this repo.
 
+The connection part of the line comes only from what the watched APs report. A device that no watched AP lists is
+shown without a connection, never guessed as "cable" (it may sit on an AP netmon does not poll). Set
+`profile.iot_wifi_only: true` when no IoT device on the network has Ethernet: such devices are then shown as
+`Wi-Fi (точка поза наглядом)`.
+
 ```json
 {"generated": 1760000000, "entries": [
   {"mac": "00:00:5E:00:53:10", "ip": "192.0.2.50", "name": "Ivanov", "address": "Street 1", "active": true}]}
 ```
 
 `mac`/`ip` may be empty; MACs are case-insensitive. A file older than `directory.max_age` logs a warning but is used.
+
+With an `id` per entry and `directory.admin_url` set (a template with `{id}` or `{mac}`; not `{ip}`, alert text
+rewrites bare IPs), every alert about a device that billing knows by MAC carries a `🔗 Білінг:` link to its admin page.
+For an IP subject the MAC is the device holding that IP now. The link is shown to the owner only, never sent to AI.
+
+## Device inventory
+
+Optional (`inventory.file`): the owner's own device list, e.g. exported from the Home Assistant device registry
+(Sonoff, ESPHome, Tuya ... entries with a MAC). netmon only reads it. When a device's MAC is listed, the profile line
+in alerts and reports names it instead of guessing from the hostname/OUI: `🔌 SONOFF BASICR2 «Pump» (HA: Garage)`.
+The exporter is site-specific and not part of this repo.
+
+```json
+{"generated": 1760000000, "devices": [
+  {"mac": "00:00:5E:00:53:30", "name": "Pump", "manufacturer": "SONOFF", "model": "BASICR2", "area": "Garage",
+   "integration": "sonoff"}]}
+```
 
 ## AI review in CI
 
