@@ -296,10 +296,10 @@ def test_login_failure_escalates(con, monkeypatch):
 def test_iot_dests(con, monkeypatch):
     r = "192.0.2.1"
     assert pipeline.update_iot_dests(con, CFG, {r: set()}, T0) == []  # empty baseline
-    assert pipeline.update_iot_dests(con, CFG, {r: {"203.0.113.5"}}, T0 + 1)
+    assert pipeline.update_iot_dests(con, CFG, {r: {"8.8.4.4"}}, T0 + 1)
     inc = con.execute("SELECT * FROM incidents").fetchone()
-    assert inc["severity"] == "medium" and "203.0.113.5" in inc["title"] and "gw" in inc["title"]
-    assert pipeline.update_iot_dests(con, CFG, {r: {"203.0.113.5"}}, T0 + 2) == []  # known now
+    assert inc["severity"] == "medium" and "8.8.4.4" in inc["title"] and "gw" in inc["title"]
+    assert pipeline.update_iot_dests(con, CFG, {r: {"8.8.4.4"}}, T0 + 2) == []  # known now
 
     cfg = {**CFG, "mikrotik": {"user": "m", "key": None, "routers": ["r"], "iot_dst_list": "IOT-DST"}}
     replies = {"IOT": "192.0.2.50\n198.51.100.9\nEND"}
@@ -463,3 +463,36 @@ def test_block_verdict_falls_back_to_the_only_block_router(con):
     )
     inc = con.execute("SELECT * FROM incidents").fetchone()
     assert investigate._block(con, now, inc)["verdict"] == "заблоковано"
+
+
+IOT_LINE = "firewall,info NM-IOTNEW nm-iot: in:b out:e, src-mac 00:00:5e:00:53:77, proto TCP (SYN), "
+
+
+def test_iot_new_destination_names_the_device(con, tmp_path):
+    f = tmp_path / "dir.json"
+    e = {"id": 7, "mac": "00:00:5E:00:53:77", "ip": "192.0.2.68", "name": "", "dhcp_name": "Watch", "active": False}
+    f.write_text(json.dumps({"generated": 9e9, "entries": [e]}))
+    link = "https://billing.example/u?id={id}"
+    cfg = {**CFG, "directory": {**CFG.get("directory", {}), "file": str(f), "admin_url": link}}
+    r = "192.0.2.1"
+    a = pipeline.handle_syslog(con, cfg, r, IOT_LINE + "192.0.2.68:5000->17.57.146.22:5223, len 64", T0)
+    b = pipeline.handle_syslog(con, cfg, r, IOT_LINE + "192.0.2.68:5001->8.8.4.4:443, len 64", T0 + 5)
+    assert a and a == b
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (a,)).fetchone()
+    assert inc["title"].startswith("Watch (192.0.2.68)") and "17.57.146.22:5223 (Apple)" in inc["title"]
+    assert "8.8.4.4:443" in inc["title"]
+    text = pipeline._text(cfg, inc, con=con)
+    assert "Телефон" in text and "https://billing.example/u?id=7" in text  # the device, not the router
+    assert pipeline.handle_syslog(con, cfg, r, IOT_LINE + "192.0.2.68:5->17.57.146.22:5223, len 64", T0 + 9) is None
+    assert pipeline.handle_syslog(con, cfg, r, IOT_LINE + "192.0.2.68:5->255.255.255.0:80, len 64", T0 + 9) is None
+    con.execute("INSERT INTO iot_dests VALUES (?, '', ?, ?)", (r, T0, T0))  # baseline exists: poll stays silent
+    assert pipeline.update_iot_dests(con, cfg, {r: {"17.57.146.22", "8.8.4.4", "10.255.0.0"}}, T0 + 60) == []
+
+
+def test_iot_poll_without_source_does_not_blame_router(con):
+    r = "192.0.2.1"
+    pipeline.update_iot_dests(con, CFG, {r: set()}, T0)
+    (i,) = pipeline.update_iot_dests(con, CFG, {r: {"17.1.2.3"}}, T0 + 1)
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (i,)).fetchone()
+    assert "17.1.2.3 (Apple)" in inc["title"] and pipeline.profile.incident_line(con, CFG, inc) == ""
+    assert pipeline.admin_link(con, {**CFG, "directory": {"admin_url": "x{id}"}}, inc) is None

@@ -292,6 +292,17 @@ def fw_state(con, router: str, now: float) -> dict | None:
     return st if st and now - st.get("ts", 0) < 7200 else None
 
 
+def _refresh(con, cfg, inc_id: str, now: float) -> None:
+    """Edit the incident's last Telegram message, at most once per 10 min."""
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    mid = con.execute("SELECT MAX(message_id) FROM tg_messages WHERE incident_id = ?", (inc_id,)).fetchone()[0]
+    key = f"refresh:{inc_id}"
+    row = con.execute("SELECT value FROM ai_state WHERE key = ?", (key,)).fetchone()
+    if mid and (not row or now - float(row[0]) >= 600):
+        if _edit(cfg, mid, _text(cfg, inc, con=con), _keyboard(inc_id, inc["rule"])):
+            con.execute("INSERT OR REPLACE INTO ai_state (key, value) VALUES (?, ?)", (key, str(now)))
+
+
 def _pub2home(con, cfg, src: str, sip: str, data: dict, names: dict, now: float | None) -> str:
     """One incident per source IP per 24 h; repeats update the title and edit the first Telegram message."""
     now = time.time() if now is None else now
@@ -372,24 +383,74 @@ def update_forwards(con, cfg: dict, nat: dict[str, set[str]], now: float) -> lis
     return raised
 
 
+_OWNERS = {ipaddress.ip_network("17.0.0.0/8"): "Apple"}  # whole blocks of one company, no whois needed
+
+
+def _external(addr: str) -> bool:
+    """False for LAN, broadcast and mask-like junk (255.255.255.0): no destination on the internet."""
+    try:
+        return ipaddress.ip_address(addr).is_global
+    except ValueError:
+        return False
+
+
+def _dest(addr: str, port: str | None = None) -> str:
+    owner = next((o for n, o in _OWNERS.items() if ipaddress.ip_address(addr) in n), None)
+    return addr + (f":{port}" if port else "") + (f" ({owner})" if owner else "")
+
+
+def _iot_new(con, cfg, router: str, sip: str, data: dict, now: float | None) -> str | None:
+    """The router logged which listed device tried a new external address: one incident per device per 24 h."""
+    now = time.time() if now is None else now
+    dst = data["to"]
+    known = con.execute("SELECT 1 FROM iot_dests WHERE router = ? AND address = ?", (router, dst)).fetchone()
+    con.execute(  # the hourly poll of the same list must not report it again without the device
+        "INSERT INTO iot_dests (router, address, first_seen, last_seen) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT (router, address) DO UPDATE SET last_seen = excluded.last_seen",
+        (router, dst, int(now), int(now)),
+    )
+    if known or not _external(dst):
+        return None
+    mac = (data.get("src_mac") or "").upper()
+    who = db.name_of(con, sip, _names(con, cfg))
+    if who == sip and mac and (e := directory.by_mac(cfg, mac)):
+        who = f"{e.get('name') or e.get('dhcp_name') or 'без імені'} ({sip})"
+    title = f"{who} зі списку IoT/камер пробує вийти на нову адресу: "
+    inc_id, new = db.record(
+        con, source="syslog", kind="iot_new_destination", subject=f"{sip} {mac}".strip(), data=data,
+        severity="medium", title=title + _dest(dst, data.get("dport")), window=86400, now=now,
+    )  # fmt: skip
+    if new:
+        notify(con, cfg, inc_id)
+        return inc_id
+    rows = con.execute("SELECT data FROM events WHERE incident_id = ? ORDER BY id", (inc_id,))
+    tos = list(dict.fromkeys(_dest(e["to"], e.get("dport")) for e in map(json.loads, (r[0] for r in rows))))
+    more = f" … (+{len(tos) - 5})" if len(tos) > 5 else ""
+    con.execute("UPDATE incidents SET title = ? WHERE id = ?", (title + ", ".join(tos[:5]) + more, inc_id))
+    _refresh(con, cfg, inc_id, now)
+    return inc_id
+
+
 def update_iot_dests(con, cfg: dict, dests: dict[str, set[str]], now: float) -> list[str]:
+    """Fallback for routers without the NM-IOTNEW log rule: the address list has no source, so no device is named."""
     raised = []
     for router, addrs in dests.items():
+        addrs = {a for a in addrs if _external(a)}
         known = {r["address"] for r in con.execute("SELECT address FROM iot_dests WHERE router = ?", (router,))}
         new = sorted(addrs - known) if known else []  # first valid read = silent baseline
         if new:  # one incident per router, repeats within a day just count up (cloud IPs rotate)
-            shown = ", ".join(new[:10]) + (f" … (+{len(new) - 10})" if len(new) > 10 else "")
+            shown = ", ".join(map(_dest, new[:10])) + (f" … (+{len(new) - 10})" if len(new) > 10 else "")
             raised.append(
                 _raise(
                     con,
                     cfg,
                     source="mikrotik",
                     kind="iot_new_destination",
-                    subject=router,
+                    subject=f"router {router}",  # not a bare IP: the router is no suspect, so no profile or link
                     data={"addresses": new},
                     severity="medium",
-                    title=f"IoT-пристрої пробують вийти на нові зовнішні адреси (роутер "
-                    f"{db.name_of(con, router, _names(con, cfg))}): {shown}",
+                    title=f"Пристрій зі списку IoT/камер (який саме, роутер "
+                    f"{db.name_of(con, router, _names(con, cfg))} не повідомив) пробує вийти на нові адреси: {shown}",
                     window=86400,
                     now=now,
                 )
@@ -787,6 +848,11 @@ def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) 
         mac, proto = syslog.SRC_MAC.search(msg), syslog.PROTO.search(msg)
         data = {"src_mac": mac and mac.group(1), "proto": proto and proto.group(1), "dst": dst, "dport": dport}
         return _pub2home(con, cfg, src, sip, data, names, now)
+    if "NM-IOTNEW" in msg and (m := syslog.PUB2HOME.search(msg)):  # same "src:port->dst:port" format
+        sip, _, dst, dport = m.groups()
+        mac, proto = syslog.SRC_MAC.search(msg), syslog.PROTO.search(msg)
+        data = {"src_mac": mac and mac.group(1), "proto": proto and proto.group(1), "to": dst, "dport": dport}
+        return _iot_new(con, cfg, src, sip, data, now)
     if (m := syslog.ASSIGNED.search(msg)) and m.group(1) in sc["home_dhcp_servers"]:
         ip, mac = m.group(2), m.group(3).upper()
         try:

@@ -22,7 +22,10 @@ Rules:
   logged in to a router. port_scan: scan seen by the router. rogue_dhcp: unknown DHCP server. public_to_home:
   internet traffic reached the home zone.
 - arp_change: IP of an iot/infra/static host changed MAC (spoofing or replaced hardware). port_forward: new dstnat
-  rule (UPnP is riskier). iot_new_destination: IoT device talks to a new external address.
+  rule (UPnP is riskier). iot_new_destination: a device on the
+  router's IoT/camera list tried a new external address; that list has no internet, so the attempt was dropped.
+  If `<profile>` is a phone, watch or computer, the list entry is stale (DHCP reused a camera's IP): risk 1, advise
+  removing that IP from the list, not isolating the device. If no device is named, say so; never blame the router.
 - availability: one incident per device outage (probe or NVR); count = drops. device_swapped / camera_moved /
   firmware_changed: NVR sees a different camera or firmware..
 - neighbor_extra_mac / neighbor_new_mac: unexpected MACs behind a radio bridge.
