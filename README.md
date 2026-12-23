@@ -161,7 +161,8 @@ claude mcp add --scope user netmon -- ssh -i ~/.ssh/netmon_mcp -o IdentitiesOnly
 
 With `github.repo` and `NETMON_GITHUB_TOKEN` set, `netsec github` (`netsec-github.timer`, every 5 minutes) keeps one issue
 per incident in that repository. It refuses a repository that is not private. Neighbours are written as `сусід-N`,
-device-supplied text goes into code blocks. The sync is one way: closing an issue does not close the incident.
+device-supplied text goes into code blocks. The incident ID in Telegram messages links to its issue (an alert
+sent before the issue exists is edited once it does). The sync is one way: closing an issue does not close the incident.
 
 ### Home Assistant and weekly review
 
