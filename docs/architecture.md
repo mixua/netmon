@@ -29,6 +29,7 @@
 | `events` | every raw observation that matched a rule, JSON payload, linked to an incident |
 | `incidents` | `NS-MMDD-NNN`, rule, key (`rule:subject`), severity, status (`open`/`acked`), count; AI triage in `ai_risk`, `ai_summary`, `ai_next`, `ai_cost`, owner `resolution` (`mine` / `guest`), added by migration on older DBs |
 | `ai_usage` | every model call: time, purpose, incident, model, cost (budget source) |
+| `mutes` | rule + device keys muted in Telegram, until when, and the severity at that time |
 | `ai_state` | tiny key/value (`budget_notice` = day the cap notice was sent, `tg_offset` = Telegram update offset) |
 | `tg_messages` | Telegram alert `message_id` -> incident, so replies and buttons find the incident |
 | `investigations` | AI investigation / challenge reports: incident, kind, model, report, risk, cost |

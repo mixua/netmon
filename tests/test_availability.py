@@ -1,8 +1,10 @@
+import time
+
 import httpx
 import pytest
 from test_netmon import T0
 
-from netmon import config, db, pipeline
+from netmon import bot, config, db, pipeline
 
 IP = "192.0.2.30"
 TG = {
@@ -112,3 +114,37 @@ def test_owner_ack_then_drop_opens_new_incident(con, tg):
     con.execute("UPDATE incidents SET status = 'acked', resolution = 'ok'")
     ev(con, False, "probe", "device_gone", 600)
     assert con.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 2
+
+
+def test_mute_covers_closed_and_next_incidents(con, tg):
+    inc = ev(con, False, "probe", "device_gone", 0)
+    ev(con, True, "probe", "device_back", 300)  # closed automatically
+    sent = lambda: [p for m, p in tg if m == "sendMessage"]  # noqa: E731
+    update = lambda **k: {"callback_query": {"id": "1", "from": {"id": 1}, **k}}  # noqa: E731
+    bot.handle(con, TG, update(data=f"mute30:{inc}", message={"message_id": 101, "chat": {"id": 1}}))
+    assert "без сповіщень" in sent()[-1]["text"] and "🔕 до" in bot._status(con, TG)
+    n = len(sent())
+    for t in range(600, 4200, 600):  # enough drops for a repeated alert
+        ev(con, False, "probe", "device_gone", t)
+        ev(con, True, "probe", "device_back", t + 300)
+    later = ev(con, False, "probe", "device_gone", 3 * 86400)  # a new incident of the same device
+    assert later != inc and len(sent()) == n
+    assert con.execute("SELECT notified FROM incidents WHERE id = ?", (later,)).fetchone()[0] == 1  # never resent
+    other = ev(con, False, "probe", "device_gone", 0, ip="192.0.2.31")
+    assert other and len(sent()) == n + 1  # other devices still alert
+    con.execute("UPDATE incidents SET severity = 'critical' WHERE id = ?", (later,))
+    pipeline.notify(con, TG, later)
+    assert len(sent()) == n + 2  # worse than when muted
+    con.execute("UPDATE incidents SET severity = 'high' WHERE id = ?", (later,))
+    bot._command(con, TG, {"text": f"/unmute {later}", "message_id": 5})
+    pipeline.notify(con, TG, later)
+    assert len(sent()) == n + 4
+
+
+def test_mute_days(con, tg):
+    inc = ev(con, False, "probe", "device_gone", 0)
+    left = lambda: round((con.execute("SELECT until FROM mutes").fetchone()[0] - time.time()) / 86400)  # noqa: E731
+    for text, reply, want in ((f"/mute {inc}", None, 7), (f"/mute {inc} 14", None, 14), ("/mute 30", 101, 30)):
+        m = {"text": text, "message_id": 5} | ({"reply_to_message": {"message_id": reply}} if reply else {})
+        bot._command(con, TG, m)
+        assert left() == want

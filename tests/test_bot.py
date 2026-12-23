@@ -88,7 +88,7 @@ def test_alert_keyboard_and_message_id(con, monkeypatch):
     inc = incident(con)
     pipeline.notify(con, cfg, inc)
     row = [[b["callback_data"] for b in r] for r in posted[0]["reply_markup"]["inline_keyboard"]]
-    assert row == [[f"mine:{inc}", f"guest:{inc}", f"inv:{inc}"]]
+    assert row == [[f"mine:{inc}", f"guest:{inc}", f"inv:{inc}"], [f"mute7:{inc}", f"mute30:{inc}"]]
     assert con.execute("SELECT incident_id FROM tg_messages WHERE message_id = 55").fetchone()[0] == inc
     assert pipeline._send(CFG, "x", "t") is True
 
@@ -230,7 +230,7 @@ def test_every_command_is_documented_and_answers(monkeypatch):
     inc, _ = db.record(con, source="t", kind="k", subject="s", data={}, severity="low", title="t", window=60, now=1.0)
     cfg = {**config.DEFAULTS}
     said = []
-    monkeypatch.setattr(bot, "_say", lambda cfg, text, mid=None: said.append(text))
+    monkeypatch.setattr(bot, "_say", lambda cfg, text, mid=None, markup=None: said.append(text))
     monkeypatch.setattr(bot, "investigate_post", lambda *a, **k: said.append("inv"))
     text = bot.help_text(cfg)
     for c in bot.COMMANDS:

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS ai_usage (
 );
 CREATE TABLE IF NOT EXISTS ai_state (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS gh_issues (incident_id TEXT PRIMARY KEY, number INTEGER, hash TEXT, closed INTEGER);
+CREATE TABLE IF NOT EXISTS mutes (key TEXT PRIMARY KEY, until INTEGER, severity TEXT, incident_id TEXT);
 CREATE TABLE IF NOT EXISTS tg_messages (message_id INTEGER PRIMARY KEY, incident_id TEXT);
 CREATE TABLE IF NOT EXISTS investigations (
   id INTEGER PRIMARY KEY, incident_id TEXT, ts INTEGER, kind TEXT, model TEXT, report TEXT, risk INTEGER, cost REAL
@@ -80,6 +81,15 @@ def connect(path: str | Path) -> sqlite3.Connection:
         if col not in have:
             con.execute(f"ALTER TABLE incidents ADD COLUMN {col} {typ}")
     return con
+
+
+def muted_until(con: sqlite3.Connection, inc) -> int | None:
+    """End of the mute of this rule + device; None if not muted or the incident is now worse than when it was muted."""
+    row = con.execute(
+        "SELECT until, severity FROM mutes WHERE key = ? AND until > ?", (inc["key"], time.time())
+    ).fetchone()
+    worse = row and SEVERITIES.index(inc["severity"]) > SEVERITIES.index(row["severity"])
+    return row["until"] if row and not worse else None
 
 
 def _next_id(con: sqlite3.Connection, now: float) -> str:

@@ -155,7 +155,8 @@ def _keyboard(inc_id: str, rule: str | None = None) -> dict:
         ("👤 Гість", "guest"),
         ("🔎 Розслідувати", "inv"),
     ]
-    return {"inline_keyboard": [[{"text": t, "callback_data": f"{c}:{inc_id}"} for t, c in btn]]}
+    mute = [("🔕 7 днів", "mute7"), ("🔕 30 днів", "mute30")]
+    return {"inline_keyboard": [[{"text": t, "callback_data": f"{c}:{inc_id}"} for t, c in r] for r in (btn, mute)]}
 
 
 def admin_link(con, cfg: dict, inc) -> str | None:
@@ -180,20 +181,29 @@ def _text(cfg: dict, inc, extra: str = "", con=None) -> str:
     return text + extra
 
 
+def _post(con, cfg: dict, inc, text: str, reply_to: int | None = None):
+    """Send an incident message with buttons and remember its id; a muted incident is recorded but not sent."""
+    if db.muted_until(con, inc):
+        log.info("alert %s muted", inc["id"])
+        return True
+    mid = _send(cfg, text, inc["id"], _keyboard(inc["id"], inc["rule"]), reply_to=reply_to)
+    if type(mid) is int:  # lets the bot map replies/buttons back to the incident
+        con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc["id"]))
+    return mid
+
+
 def notify(con, cfg: dict, inc_id: str, extra: str = "", triage: bool = True) -> None:
     inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
     if (
-        triage and not inc["notified"] and inc["ai_risk"] is None and ai.enabled(cfg)
+        triage and not inc["notified"] and inc["ai_risk"] is None and ai.enabled(cfg) and not db.muted_until(con, inc)
     ):  # first alert only, not escalations
         try:
             ai.triage(con, cfg, inc_id, notice=lambda t: _send(cfg, t, "ai"))
         except Exception:  # AI must never block an alert
             log.exception("ai triage %s crashed", inc_id)
         inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    if mid := _send(cfg, _text(cfg, inc, extra, con=con), inc_id, _keyboard(inc_id, inc["rule"])):
+    if _post(con, cfg, inc, _text(cfg, inc, extra, con=con)):
         con.execute("UPDATE incidents SET notified = 1 WHERE id = ?", (inc_id,))
-        if type(mid) is int:  # lets the bot map replies/buttons back to the incident
-            con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
 
 
 RESEND_WAITS = (0, 300, 1800, 7200, 21600)  # seconds since the previous resend; after the last one we give up
@@ -376,9 +386,7 @@ def _pub2home(con, cfg, src: str, sip: str, data: dict, names: dict, now: float 
     mids = [r[0] for r in con.execute("SELECT message_id FROM tg_messages WHERE incident_id = ? ORDER BY 1", (inc_id,))]
     if switched:
         text = _text(cfg, inc, con=con).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
-        if mid := _send(cfg, text, inc_id, _keyboard(inc_id, inc["rule"]), reply_to=mids[0] if mids else None):
-            if type(mid) is int:
-                con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
+        if _post(con, cfg, inc, text, mids[0] if mids else None):
             con.execute("INSERT OR REPLACE INTO ai_state (key, value) VALUES (?, ?)", (last, str(now)))
     elif mids:
         row = con.execute("SELECT value FROM ai_state WHERE key = ?", (last,)).fetchone()
@@ -629,17 +637,11 @@ def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dic
         mids = [
             r[0] for r in con.execute("SELECT message_id FROM tg_messages WHERE incident_id = ? ORDER BY 1", (inc_id,))
         ]
-        if state and drops in _REALERT:
+        if state and drops in _REALERT and not db.muted_until(con, inc):
             text = _text(cfg, inc, line, con).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
-            if mid := _send(cfg, text, inc_id, _keyboard(inc_id, inc["rule"]), reply_to=mids[0] if mids else None):
-                if type(mid) is int:
-                    con.execute(
-                        "INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id)
-                    )
+            _post(con, cfg, inc, text, mids[0] if mids else None)
         elif not (mids and _edit(cfg, mids[-1], _text(cfg, inc, line, con), _keyboard(inc_id, inc["rule"]))):
-            _send(
-                cfg, _text(cfg, inc, line, con), inc_id, _keyboard(inc_id, inc["rule"])
-            )  # nothing to edit: plain message
+            _post(con, cfg, inc, _text(cfg, inc, line, con))  # nothing to edit: plain message
     return inc_id
 
 
