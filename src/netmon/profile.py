@@ -101,7 +101,7 @@ def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> d
         for x in [
             d and d["name"],
             *(r["name"] for r in wifi),
-            names.get(ip),
+            names.get(ip) if db.current_mac(con, ip or "") in (None, mac) else own_name(con, cfg, mac or ""),
             e and (e.get("name") or e.get("dhcp_name")),
         ]
         if x and x != ip
@@ -144,6 +144,8 @@ def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> d
     zone = config.zone_of(cfg, ip) if ip else ""
     label, meaning = ZONES.get(zone, ("", ""))
     name = names.get(ip, "") if ip else ""
+    if mac and ip and db.current_mac(con, ip) not in (None, mac):  # the IP went to another device since
+        name = own_name(con, cfg, mac)
     return {
         "name": name,
         "kind": kind,
@@ -154,6 +156,18 @@ def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> d
         "zone_label": label + (f" ({name})" if zone == "neighbors" and name else ""),
         "zone_meaning": meaning,
     }
+
+
+def own_name(con, cfg: dict, mac: str) -> str:
+    """Name of the device itself, wherever it is now: billing, DHCP or Wi-Fi."""
+    e = directory.by_mac(cfg, mac) or {}
+    row = con.execute(
+        "SELECT name FROM (SELECT name, last_seen, ip FROM devices WHERE mac = :m"
+        " UNION ALL SELECT name, last_seen, ip FROM wifi_clients WHERE upper(mac) = :m)"
+        " WHERE name != '' AND name != ip ORDER BY last_seen DESC LIMIT 1",
+        {"m": mac},
+    ).fetchone()
+    return e.get("name") or (row and row["name"]) or e.get("dhcp_name") or ""
 
 
 def line(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> str:
@@ -169,8 +183,9 @@ def subject(inc) -> tuple[str | None, str | None]:
     s = inc["key"].split(":", 1)[1]
     if m := _MAC.search(s):
         return m.group(0).upper(), None
+    mac = inc["mac"] if "mac" in inc.keys() else None  # noqa: SIM118  (sqlite3.Row has no `in` for keys)
     s = s.rsplit("@", 1)[-1]  # router_login: the suspect is where the login came from
-    return (None, s) if ai._IP.fullmatch(s) else (None, None)
+    return (mac, s) if ai._IP.fullmatch(s) else (None, None)
 
 
 def dst_of(con, inc) -> str | None:

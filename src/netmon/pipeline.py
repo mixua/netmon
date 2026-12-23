@@ -56,14 +56,20 @@ def display_names(con, cfg: dict) -> dict:
     return out
 
 
-def display(cfg: dict, text: str, con=None) -> str:
-    """Owner-facing text: real names back instead of AI pseudonyms, and 'name (ip)' for every bare known IP."""
+def display(cfg: dict, text: str, con=None, inc=None) -> str:
+    """Owner-facing text: real names back instead of AI pseudonyms, and 'name (ip)' for every bare known IP.
+    With `inc` the incident's own IP is named after its device, not after whoever got that IP later."""
     own = con is None and cfg["db"] != ":memory:" and os.path.exists(cfg["db"])
     if own:
         con = sqlite3.connect(f"file:{cfg['db']}?mode=ro", uri=True, timeout=5)
         con.row_factory = sqlite3.Row
     try:
         names = display_names(con, cfg)
+        mac, sip = profile.subject(inc) if inc is not None else (None, None)
+        for ip in {sip} if sip else set(_BARE_IP.findall(inc["title"])) if mac else ():
+            if mac and db.current_mac(con, ip) not in (None, mac):
+                names[ip] = profile.own_name(con, cfg, mac)
+        names = {ip: n for ip, n in names.items() if n}
     except sqlite3.Error:
         names = dict(cfg["names"])
     finally:

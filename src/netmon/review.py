@@ -26,6 +26,7 @@ def _facts(con, cfg: dict, inc, now: float) -> dict:
     rep = rep.fetchone()
     day = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))  # noqa: E731
     out = {k: inc[k] for k in ("id", "rule", "severity", "count", "title", "ai_risk")}
+    out["title"] = pipeline.display(cfg, inc["title"], con, inc)
     out |= {"created": day(inc["created"]), "last_seen": day(inc["last_seen"])}
     out |= {"device": profile.incident_line(con, cfg, inc), "events": [f"{n}x {d[:220]}" for d, n in ev.most_common(4)]}
     if inc["rule"] == "public_to_home":

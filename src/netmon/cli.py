@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import ai, bot, config, db, mcp, mqtt, pipeline, review
+from . import ai, bot, config, db, github, mcp, mqtt, pipeline, review
 
 
 def _t(ts: int | None) -> str:
@@ -142,6 +142,13 @@ def cmd_review(con, a, cfg):
         sys.exit("review skipped")
 
 
+def cmd_github(con, a, cfg):
+    try:
+        print(github.sync(con, cfg))
+    except RuntimeError as e:
+        sys.exit(f"github sync failed: {e}")
+
+
 def cmd_mcp(con, a, cfg):
     mcp.run(cfg)
 
@@ -189,6 +196,8 @@ def main(argv=None):
     sub.add_parser("syslog", help="syslog watcher daemon").set_defaults(fn=cmd_syslog)
     sub.add_parser("bot", help="Telegram bot daemon").set_defaults(fn=cmd_bot)
     sub.add_parser("ha", help="publish Home Assistant sensors over MQTT (timer)").set_defaults(fn=cmd_ha)
+    s = sub.add_parser("github", help="incidents to issues of a private GitHub repo (timer)")
+    s.set_defaults(fn=cmd_github)
     s = sub.add_parser("review", help="weekly AI review (timer)")
     s.add_argument("--days", type=int, default=7)
     s.add_argument("--dry-run", action="store_true", help="print the redacted context, no model call")

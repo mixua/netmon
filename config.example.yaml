@@ -67,6 +67,9 @@ directory:                            # optional subscriber list, JSON written b
   max_age: 86400                      #   "ip": "192.0.2.50", "name": "Ivanov", "address": "Street 1", "active": true}]}
   admin_url: null                     # e.g. https://billing.example/admin/edit?uid={id}: alert link ({id} or {mac})
 
+github:
+  repo: null           # owner/name of a PRIVATE repo: one issue per incident (needs NETMON_GITHUB_TOKEN)
+
 mqtt:                                 # `netsec ha`: Home Assistant sensors; NETMON_MQTT_USER / NETMON_MQTT_PASSWORD
   host: 192.0.2.4                     # null disables
   port: 1883
