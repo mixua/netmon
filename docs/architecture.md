@@ -19,7 +19,7 @@
 | `ports` | open-port baseline `(ip, port)` |
 | `arp_watch` | last MAC per watched IP (iot / infra / static leases) |
 | `port_forwards` | enabled dstnat rules per router (baseline for `port_forward`) |
-| `iot_dests` | external addresses in the router's IoT destination list (baseline for `iot_new_destination`) |
+| `iot_dests` | external addresses tried by IoT-list devices, from the hourly poll and `NM-IOTNEW` lines (baseline for `iot_new_destination`) |
 | `watch` | consecutive probe misses and last success per watched IP |
 | `device_info` | Dahua NVR version (`nvr`) and per-channel camera identity/state (`chN`) |
 | `wifi_clients` | Wi-Fi clients per AP and band (Archer); inventory only, no rule uses it yet |

@@ -403,13 +403,15 @@ def _iot_new(con, cfg, router: str, sip: str, data: dict, now: float | None) -> 
     """The router logged which listed device tried a new external address: one incident per device per 24 h."""
     now = time.time() if now is None else now
     dst = data["to"]
+    if not _external(dst):
+        return None
     known = con.execute("SELECT 1 FROM iot_dests WHERE router = ? AND address = ?", (router, dst)).fetchone()
     con.execute(  # the hourly poll of the same list must not report it again without the device
         "INSERT INTO iot_dests (router, address, first_seen, last_seen) VALUES (?, ?, ?, ?)"
         " ON CONFLICT (router, address) DO UPDATE SET last_seen = excluded.last_seen",
         (router, dst, int(now), int(now)),
     )
-    if known or not _external(dst):
+    if known:
         return None
     mac = (data.get("src_mac") or "").upper()
     who = db.name_of(con, sip, _names(con, cfg))
@@ -437,7 +439,7 @@ def update_iot_dests(con, cfg: dict, dests: dict[str, set[str]], now: float) -> 
     for router, addrs in dests.items():
         addrs = {a for a in addrs if _external(a)}
         known = {r["address"] for r in con.execute("SELECT address FROM iot_dests WHERE router = ?", (router,))}
-        new = sorted(addrs - known) if known else []  # first valid read = silent baseline
+        new = sorted(addrs - known) if "" in known else []  # first valid poll = silent baseline (syslog adds rows too)
         if new:  # one incident per router, repeats within a day just count up (cloud IPs rotate)
             shown = ", ".join(map(_dest, new[:10])) + (f" … (+{len(new) - 10})" if len(new) > 10 else "")
             raised.append(
