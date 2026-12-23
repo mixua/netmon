@@ -1,5 +1,6 @@
 import hashlib
 import json
+import time
 
 import httpx
 import pytest
@@ -514,3 +515,6 @@ def test_router_login_names_the_current_holder(con, tmp_path):
     text = pipeline.display(cfg, pipeline._text(cfg, inc, con=con), con)
     assert f"My-MacBook ({ip})" in text and "DESKTOP-1" not in text
     assert "💻" in text and "https://b.example/2" in text
+    con.execute("INSERT INTO ports VALUES (?, 80, ?, ?)", (ip, T0 - 900000, T0 - 900000))  # the old PC's port
+    con.execute("INSERT INTO wifi_clients VALUES ('192.0.2.200', ?, ?, '', '5G', ?, ?)", (new, ip, T0 - 60, T0))
+    assert pipeline.profile.describe(con, cfg, ip=ip)["first_seen"] == time.strftime("%d.%m", time.localtime(T0 - 60))

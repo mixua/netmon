@@ -133,10 +133,11 @@ def describe(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> d
     firsts = [
         t
         for q, a in (
-            ("SELECT MIN(first_seen) FROM devices WHERE mac = ? OR ip = ?", (mac, ip)),
+            ("SELECT MIN(first_seen) FROM devices WHERE mac = ?", (mac,)),
             ("SELECT MIN(first_seen) FROM wifi_clients WHERE mac = ?", (mac,)),
             ("SELECT MIN(first_seen) FROM radio_macs WHERE mac = ?", (mac,)),
-            ("SELECT MIN(first_seen) FROM ports WHERE ip = ?", (ip,)),
+            # rows by IP may belong to an earlier holder: only when the device itself is unknown
+            ("SELECT MIN(first_seen) FROM ports WHERE ip = ?", (None if mac else ip,)),
         )
         if (t := con.execute(q, a).fetchone()[0])
     ]
