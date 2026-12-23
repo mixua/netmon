@@ -502,21 +502,35 @@ def update_iot_dests(con, cfg: dict, dests: dict[str, set[str]], now: float) -> 
 
 
 def update_ports(con, cfg: dict, found: set[tuple[str, int]], now: float) -> list[str]:
-    known = {(r["ip"], r["port"]) for r in con.execute("SELECT ip, port FROM ports")}
-    known_ips = {ip for ip, _ in known}
+    key = lambda ip: db.current_mac(con, ip) or ip  # noqa: E731  (a device keeps its ports when its IP changes)
+    if not con.execute("SELECT 1 FROM device_ports LIMIT 1").fetchone():  # first run: from the per-IP history
+        con.executemany(
+            "INSERT OR IGNORE INTO device_ports VALUES (?, ?)",
+            [(key(r["ip"]), r["port"]) for r in con.execute("SELECT ip, port FROM ports").fetchall()],
+        )
+    known = {(r["device"], r["port"]) for r in con.execute("SELECT device, port FROM device_ports")}
+    devices = {d for d, _ in known}
+    owner = {ip: key(ip) for ip, _ in found}
+    # an IP whose MAC was just learned was stored under the bare IP: same device, not a new one
+    known |= {(owner[ip], p) for ip, p in found if (ip, p) in known}
     con.executemany(
         "INSERT INTO ports (ip, port, first_seen, last_seen) VALUES (?, ?, ?, ?)"
         " ON CONFLICT (ip, port) DO UPDATE SET last_seen = excluded.last_seen",
         [(ip, p, int(now), int(now)) for ip, p in found],
     )
+    con.executemany("INSERT OR IGNORE INTO device_ports VALUES (?, ?)", [(owner[ip], p) for ip, p in found])
     if not known:
         log.info("port baseline established (%d)", len(found))
         return []
     raised = []
-    # new IPs are reported by MAC (new_device), only new ports on known IPs alert here
+    # new devices are reported by MAC (new_device), only new ports on known devices alert here
     # dynamic ports (>= 49152) on non-iot/infra hosts are stored but never alert
-    fresh = {(i, p) for i, p in found - known if p < 49152 or config.zone_of(cfg, i) in ("iot", "infra")}
-    for ip in sorted({ip for ip, _ in fresh if ip in known_ips}):
+    fresh = {
+        (i, p)
+        for i, p in found
+        if (owner[i], p) not in known and (p < 49152 or config.zone_of(cfg, i) in ("iot", "infra"))
+    }
+    for ip in sorted({ip for ip, _ in fresh if owner[ip] in devices or ip in devices}):
         new = sorted(p for i, p in fresh if i == ip)
         raised.append(
             _raise(
