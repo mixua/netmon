@@ -160,7 +160,9 @@ claude mcp add --scope user netmon -- ssh -i ~/.ssh/netmon_mcp -o IdentitiesOnly
 
 `netsec ha` publishes MQTT discovery sensors (open incidents, top severity, last incident, new devices, AI cost,
 heartbeat) when `mqtt.host` is set. `netsec review` sends a weekly AI summary of the week to Telegram
-(`ai.models.review`, prompt `skills/review`).
+(`ai.models.review`, prompt `skills/review`). It gets facts on every open incident (device, events, block verdict, last
+investigation) and proposes which to close; one button closes them, except critical ones and ones with newer events.
+Facts only the owner knows ("the billing server logs in as X every minute") go to `ai.notes`.
 
 ## Subscriber directory
 
