@@ -16,7 +16,8 @@
 | table | purpose |
 |---|---|
 | `devices` | MAC inventory: last IP, name, first/last seen, source (`mikrotik` / `legacy`) |
-| `ports` | open-port baseline `(ip, port)` |
+| `ports` | ports seen per `(ip, port)`, history |
+| `device_ports` | known-port baseline per device: MAC, or IP when the MAC is unknown |
 | `arp_watch` | last MAC per watched IP (iot / infra / static leases) |
 | `port_forwards` | enabled dstnat rules per router (baseline for `port_forward`) |
 | `dhcp_leases` | last MAC the router leased each IP to, private MACs included (who holds the IP now) |

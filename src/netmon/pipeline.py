@@ -510,7 +510,7 @@ def update_ports(con, cfg: dict, found: set[tuple[str, int]], now: float) -> lis
         )
     known = {(r["device"], r["port"]) for r in con.execute("SELECT device, port FROM device_ports")}
     devices = {d for d, _ in known}
-    owner = {ip: key(ip) for ip, _ in found}
+    owner = {ip: key(ip) for ip in {i for i, _ in found}}
     # an IP whose MAC was just learned was stored under the bare IP: same device, not a new one
     known |= {(owner[ip], p) for ip, p in found if (ip, p) in known}
     con.executemany(
