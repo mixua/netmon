@@ -45,6 +45,7 @@ DEFAULTS = {
         "timeout": 25,
         "retry_delay": 2.0,
         "redact": [],
+        "notes": [],  # the owner's own facts about the network, given to every prompt
     },
     "notify": {"mode": "log", "telegram_chat_id": None, "telegram_owner_id": None, "prefix": ""},
 }

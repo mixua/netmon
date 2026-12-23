@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-from . import ai, investigate, pipeline, profile
+from . import ai, investigate, pipeline, profile, review
 
 log = logging.getLogger("netmon")
 # Single source for /help, the Telegram menu and what the bot accepts: a command missing here is ignored.
@@ -153,6 +153,13 @@ def _callback(con, cfg: dict, cb: dict) -> None:
         _call("answerCallbackQuery", {"callback_query_id": cb["id"]})
     except httpx.HTTPError as e:
         log.warning("answerCallbackQuery failed: %s", type(e).__name__)
+    if act == "rclose":
+        done, skipped = review.close_proposed(con, inc_id)
+        text = f"Закрито {len(done)}: {', '.join(done)}" if done else "Нічого закривати: ці тікети вже закриті."
+        if skipped:
+            text += f"\nНе закрив, бо після огляду були нові події: {', '.join(skipped)}"
+        _say(cfg, text, mid)
+        return
     if not exists or act not in ("mine", "ok", "guest", "inv", "deep"):
         return
     if act in ("inv", "deep"):

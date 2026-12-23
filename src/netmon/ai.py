@@ -213,7 +213,9 @@ def _context(con, cfg: dict, inc) -> str:
 
     pm, pi = profile.subject(inc)
     prof = profile.describe(con, cfg, pi, pm) if pm or pi else None
+    notes = json.dumps(cfg["ai"].get("notes", []), ensure_ascii=False)
     return (
+        f"<owner_notes>{notes}</owner_notes>\n"
         f"<incident>{json.dumps(inc_d, ensure_ascii=False)}</incident>\n<events>{events}</events>\n"
         f"<device zone={zone}>{json.dumps(dict(dev) if dev else None, ensure_ascii=False)}</device>\n"
         f"<profile>{json.dumps(prof, ensure_ascii=False)}</profile>"

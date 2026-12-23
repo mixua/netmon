@@ -59,6 +59,7 @@ ai:                                   # optional; key in NETMON_OPENROUTER_KEY
   models: {triage: deepseek/deepseek-v4.1-flash, investigate: anthropic/claude-sonnet-5.5, challenge: deepseek/deepseek-v4-pro, review: anthropic/claude-sonnet-5.5}
   budget: {month: 10.0, day: 1.0, investigation: 0.30}   # USD; investigation = cap per investigation
   timeout: 25                         # seconds per model call
+  notes: []            # facts about your network for every prompt, e.g. ["10.0.0.4 syncs the router as user billing"]
   redact: [Neighbour Name]            # private names, sent to models as "сусід-N"
 
 directory:                            # optional subscriber list, JSON written by a private exporter:
