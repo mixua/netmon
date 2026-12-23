@@ -95,14 +95,38 @@ def tg_post(method: str, body: dict, timeout: float = 15) -> httpx.Response:
     raise AssertionError("unreachable")
 
 
+def _body(cfg: dict, chat, text: str, markup=None) -> dict:
+    """Telegram message body; every incident ID that has a GitHub issue links to it."""
+    text = text[:4000]
+    body = {"chat_id": chat, "text": text, "link_preview_options": {"is_disabled": True}}
+    if markup:
+        body["reply_markup"] = markup
+    ids = list(re.finditer(r"\bNS-\d{4}-\d{3,}\b", text))
+    if ids and cfg["github"]["repo"] and os.path.exists(cfg["db"]):
+        try:
+            con = sqlite3.connect(f"file:{cfg['db']}?mode=ro", uri=True, timeout=5)
+            try:
+                num = dict(con.execute("SELECT incident_id, number FROM gh_issues").fetchall())
+            finally:
+                con.close()
+        except sqlite3.Error:  # a link must never block an alert
+            num = {}
+        utf16 = lambda s: len(s.encode("utf-16-le")) // 2  # noqa: E731  (Telegram counts UTF-16 units)
+        url = f"https://github.com/{cfg['github']['repo']}/issues/"
+        body["entities"] = [
+            {"type": "text_link", "offset": utf16(text[: m.start()]), "length": len(m[0]), "url": f"{url}{num[m[0]]}"}
+            for m in ids
+            if m[0] in num
+        ][:100]
+    return body
+
+
 def _send(cfg: dict, text: str, what: str, markup=None, reply_to: int | None = None, chat: str | None = None):
     """Telegram message_id (int), True in log mode, None on failure."""
     text, mid = display(cfg, text), True
     if cfg["notify"]["mode"] == "telegram":
         chat = chat or os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
-        body = {"chat_id": chat, "text": text[:4000]}
-        if markup:
-            body["reply_markup"] = markup
+        body = _body(cfg, chat, text, markup)
         if reply_to:
             body["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
         try:
@@ -129,9 +153,7 @@ def _edit(cfg: dict, message_id: int, text: str, markup=None, chat: str | None =
         log.warning("ALERT (update) %s", text)
         return True
     chat = chat or os.environ.get("NETMON_TELEGRAM_CHAT_ID") or cfg["notify"]["telegram_chat_id"]
-    body = {"chat_id": chat, "message_id": message_id, "text": text[:4000]}
-    if markup:
-        body["reply_markup"] = markup
+    body = {**_body(cfg, chat, text, markup), "message_id": message_id}
     try:
         tg_post("editMessageText", body).raise_for_status()
     except (httpx.HTTPError, ValueError) as e:
@@ -178,7 +200,21 @@ def _text(cfg: dict, inc, extra: str = "", con=None) -> str:
         text += "\n🔗 Білінг: " + url
     if inc["ai_risk"] is not None:
         text += f"\n🤖 Ризик {inc['ai_risk']}/5: {inc['ai_summary']}\n➡️ {inc['ai_next']}\n💲${inc['ai_cost']:.4f}"
+    if con is not None and inc["rule"] == "availability":
+        ev = con.execute("SELECT ts, kind FROM events WHERE incident_id = ? ORDER BY id", (inc["id"],)).fetchall()
+        steps, down = _steps(ev)
+        if len(steps) > 1:
+            text += "\nОбриви: " + _timeline(steps)
+            text += "" if down else "\n✅ Закрито автоматично: пристрій знову доступний"
     return text + extra
+
+
+def relink(con, cfg: dict, inc_id: str) -> None:
+    """Edit the incident's last message once its GitHub issue exists, so the ID becomes a link."""
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    mid = con.execute("SELECT MAX(message_id) FROM tg_messages WHERE incident_id = ?", (inc_id,)).fetchone()[0]
+    if mid:
+        _edit(cfg, mid, _text(cfg, inc, con=con), _keyboard(inc_id, inc["rule"]))
 
 
 def _post(con, cfg: dict, inc, text: str, reply_to: int | None = None):
@@ -633,15 +669,14 @@ def _availability(con, cfg, ip: str, up: bool, source: str, kind: str, data: dic
         notify(con, cfg, inc_id)
     elif state != was_down:
         inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-        line = "\nОбриви: " + _timeline(steps) + ("" if state else "\n✅ Закрито автоматично: пристрій знову доступний")
         mids = [
             r[0] for r in con.execute("SELECT message_id FROM tg_messages WHERE incident_id = ? ORDER BY 1", (inc_id,))
         ]
         if state and drops in _REALERT and not db.muted_until(con, inc):
-            text = _text(cfg, inc, line, con).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
+            text = _text(cfg, inc, con=con).replace(f"{inc['id']} [", f"⚠️ {inc['id']} [", 1)
             _post(con, cfg, inc, text, mids[0] if mids else None)
-        elif not (mids and _edit(cfg, mids[-1], _text(cfg, inc, line, con), _keyboard(inc_id, inc["rule"]))):
-            _post(con, cfg, inc, _text(cfg, inc, line, con))  # nothing to edit: plain message
+        elif not (mids and _edit(cfg, mids[-1], _text(cfg, inc, con=con), _keyboard(inc_id, inc["rule"]))):
+            _post(con, cfg, inc, _text(cfg, inc, con=con))  # nothing to edit: plain message
     return inc_id
 
 

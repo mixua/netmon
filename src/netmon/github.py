@@ -121,5 +121,7 @@ def sync(con, cfg: dict, transport=None) -> int:
                 (inc["id"], number, digest, int(p["state"] == "closed")),
             )
             changed += 1
+            if inc["number"] is None:
+                pipeline.relink(con, cfg, inc["id"])
     log.info("github: %d issue(s) created or updated", changed)
     return changed

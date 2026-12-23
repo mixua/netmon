@@ -4,7 +4,7 @@ import httpx
 import pytest
 from test_netmon import T0
 
-from netmon import config, db, github
+from netmon import config, db, github, pipeline
 
 REPO = "o/r"
 
@@ -112,3 +112,33 @@ def test_neighbour_word_does_not_mask_longer_names(cfg):
     assert "Petrenko" not in github._mask(cfg, "роутер Petrenko (198.51.100.7)")
     c = {**cfg, "ai": {**cfg["ai"], "redact": ["Skoro"]}}
     assert "Skoro" not in github._mask(c, "SkoroM2Loco")
+
+
+def test_telegram_id_links_to_issue(cfg, tmp_path, monkeypatch):
+    sent = []
+
+    def post(url, json, timeout):
+        sent.append((url.rsplit("/", 1)[1], json))
+        return httpx.Response(200, json={"result": {"message_id": 7}}, request=httpx.Request("POST", url))
+
+    monkeypatch.setenv("NETMON_TELEGRAM_TOKEN", "tok")
+    monkeypatch.setattr(httpx, "post", post)
+    cfg |= {"db": str(tmp_path / "n.db"), "notify": {"mode": "telegram", "telegram_chat_id": "1", "prefix": ""}}
+    con = db.connect(cfg["db"])
+    i = inc(con)
+    pipeline.notify(con, cfg, i)
+    assert sent[-1][1]["entities"] == []  # no issue yet
+    github.sync(con, cfg, hub([]))
+    method, body = sent[-1]
+    assert (method, body["message_id"]) == ("editMessageText", 7)  # the sent alert gets its link
+    assert (
+        body["entities"][0] | {"type": "text_link", "url": f"https://github.com/{REPO}/issues/41"}
+        == body["entities"][0]
+    )
+    pipeline._send(cfg, f"⚠️🔕 {i} і NS-0000-999", "t")
+    (e,) = sent[-1][1]["entities"]  # unknown IDs stay plain
+    raw = sent[-1][1]["text"].encode("utf-16-le")
+    assert raw[e["offset"] * 2 : (e["offset"] + e["length"]) * 2].decode("utf-16-le") == i
+    n = len(sent)
+    github.sync(con, cfg, hub([]))
+    assert len(sent) == n  # edited once only
