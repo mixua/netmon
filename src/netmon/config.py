@@ -30,6 +30,7 @@ DEFAULTS = {
     "archer": {"hosts": []},
     "cudy": {"hosts": []},
     "ap_journal": {"file": None, "ap": None},
+    "github": {"repo": None},
     "mqtt": {"host": None, "port": 1883, "discovery_prefix": "homeassistant"},
     "ai": {
         "enabled": False,

@@ -1,6 +1,7 @@
 """SQLite store: events, incidents (NS-MMDD-NNN), devices, port baseline."""
 
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -48,12 +49,20 @@ CREATE TABLE IF NOT EXISTS ai_usage (
   id INTEGER PRIMARY KEY, ts INTEGER, purpose TEXT, incident_id TEXT, model TEXT, cost REAL
 );
 CREATE TABLE IF NOT EXISTS ai_state (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS gh_issues (incident_id TEXT PRIMARY KEY, number INTEGER, hash TEXT, closed INTEGER);
 CREATE TABLE IF NOT EXISTS tg_messages (message_id INTEGER PRIMARY KEY, incident_id TEXT);
 CREATE TABLE IF NOT EXISTS investigations (
   id INTEGER PRIMARY KEY, incident_id TEXT, ts INTEGER, kind TEXT, model TEXT, report TEXT, risk INTEGER, cost REAL
 );
 """
-AI_COLUMNS = {"ai_risk": "INTEGER", "ai_summary": "TEXT", "ai_next": "TEXT", "ai_cost": "REAL", "resolution": "TEXT"}
+AI_COLUMNS = {
+    "ai_risk": "INTEGER",
+    "ai_summary": "TEXT",
+    "ai_next": "TEXT",
+    "ai_cost": "REAL",
+    "resolution": "TEXT",
+    "mac": "TEXT",
+}
 
 SEVERITIES = ("low", "medium", "high", "critical")
 
@@ -79,6 +88,14 @@ def _next_id(con: sqlite3.Connection, now: float) -> str:
         "SELECT MAX(CAST(substr(id, 9) AS INTEGER)) FROM incidents WHERE id LIKE ?", (prefix + "%",)
     ).fetchone()
     return f"{prefix}{(row[0] or 0) + 1:03d}"
+
+
+def _subject_mac(con: sqlite3.Connection, subject: str) -> str | None:
+    """Device behind the subject at this moment: its IP may belong to another device tomorrow."""
+    if m := re.search(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}", subject):
+        return m.group(0).upper()
+    ip = subject.rsplit("@", 1)[-1]
+    return current_mac(con, ip) if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip) else None
 
 
 def record(
@@ -114,9 +131,9 @@ def record(
         else:
             inc_id, new = _next_id(con, now), True
             con.execute(
-                "INSERT INTO incidents (id, rule, key, severity, title, created, last_seen) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (inc_id, kind, key, severity, title, int(now), int(now)),
+                "INSERT INTO incidents (id, rule, key, severity, title, created, last_seen, mac) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (inc_id, kind, key, severity, title, int(now), int(now), _subject_mac(con, subject)),
             )
         con.execute(
             "INSERT INTO events (ts, source, kind, subject, data, incident_id) VALUES (?, ?, ?, ?, ?, ?)",

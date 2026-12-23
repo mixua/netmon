@@ -69,7 +69,7 @@ Prompts are `skills/<name>/SKILL.md` (`NETMON_SKILLS` overrides the folder, the 
   (hourly). Each collector is isolated: a failure is logged and the next one runs.
 - `netsec probe` — TCP reachability of `watch` devices, every 5 minutes (`netsec-probe.timer`).
 - `netsec syslog` — long-running syslog watcher.
-- `netsec review` — weekly AI review to Telegram (`netsec-review.timer`, Mondays); `netsec ha` — HA sensors over MQTT every 5 minutes (`netsec-ha.timer`).
+- `netsec review` — weekly AI review to Telegram (`netsec-review.timer`, Mondays); `netsec ha` — HA sensors over MQTT every 5 minutes (`netsec-ha.timer`); `netsec github` — incidents to issues of a private repo (`netsec-github.timer`).
 - `netsec mcp` — stdio MCP server, started on demand by the client in a throwaway read-only container (`deploy/netmon-mcp`).
 - `netsec bot` — long-running Telegram bot (buttons, commands, auto-investigation of risk >= 4); the core works without it.
 

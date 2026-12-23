@@ -504,5 +504,5 @@ def test_alert_links_billing_admin_page(con, tmp_path):
     con.execute(
         w, ("192.0.2.200", "02:00:5E:00:53:45", "192.0.2.44", T0 + 60, T0 + 60)
     )  # the IP went to another device
-    assert "🔗" not in pipeline._text(cfg, inc, con=con)
+    assert "uid=77" in pipeline._text(cfg, inc, con=con)  # still the device the incident was about
     assert "🔗" not in pipeline._text({**cfg, "directory": {**cfg["directory"], "admin_url": None}}, inc, con=con)
