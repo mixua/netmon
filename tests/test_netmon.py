@@ -69,6 +69,22 @@ def test_ports_new_port_on_known_ip_only(con):
     assert "192.0.2.10" in con.execute("SELECT title FROM incidents").fetchone()[0]
 
 
+def test_ports_follow_the_device(con):
+    q = "INSERT OR REPLACE INTO dhcp_leases VALUES (?, ?, ?)"
+    plug, phone = "00:00:5E:00:53:21", "00:00:5E:00:53:22"
+    con.execute(q, ("192.0.2.30", plug, T0))
+    con.execute(q, ("192.0.2.31", phone, T0))
+    con.execute("INSERT INTO ports VALUES ('192.0.2.30', 23, ?, ?)", (T0, T0))  # history from before device_ports
+    con.execute("INSERT INTO ports VALUES ('192.0.2.31', 5000, ?, ?)", (T0, T0))
+    con.execute(q, ("192.0.2.40", phone, T0 + 1))
+    assert pipeline.update_ports(con, CFG, {("192.0.2.30", 23), ("192.0.2.40", 5000)}, T0 + 2) == []
+    con.execute(q, ("192.0.2.31", plug, T0 + 3))  # the plug takes the phone's old IP, the phone takes the plug's
+    con.execute(q, ("192.0.2.30", phone, T0 + 3))
+    assert pipeline.update_ports(con, CFG, {("192.0.2.31", 23), ("192.0.2.30", 5000)}, T0 + 4) == []
+    # telnet on the phone is new, although this IP had it before
+    assert len(pipeline.update_ports(con, CFG, {("192.0.2.30", 23), ("192.0.2.30", 5000)}, T0 + 5)) == 1
+
+
 def test_syslog_rules_and_merge(con):
     lines = [syslog.parse_file_line(ln) for ln in (FX / "router.log").read_text().splitlines()]
     ids = [pipeline.handle_syslog(con, CFG, src, msg, now=T0 + i) for i, (src, msg) in enumerate(lines)]
