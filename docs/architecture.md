@@ -48,6 +48,10 @@ that fills it, e.g. (placeholders):
 
 ```
 /ip firewall filter add chain=forward src-address-list=CAMERAS dst-address-list=!LAN-NETS connection-state=new action=add-dst-to-address-list address-list=IOT-DST address-list-timeout=1d comment=netmon place-before=<the cameras drop rule>
+# names the device: logs one line per address that is not in IOT-DST yet (place both before the rule above)
+/ip firewall filter add chain=forward src-address-list=CAMERAS dst-address-list=!LAN-NETS connection-state=new action=jump jump-target=nm-iot comment="netmon: iot new dst" place-before=<the rule above>
+/ip firewall filter add chain=nm-iot dst-address-list=!IOT-DST action=log log-prefix=NM-IOTNEW comment="netmon: iot new dst"
+/system logging add topics=firewall action=<syslog action>
 ```
 
 ## AI layer
