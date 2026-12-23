@@ -17,12 +17,15 @@ COMMANDS = {
     "list": "відкриті інциденти, від найсерйозніших, з оцінкою AI",
     "show": "ID — подробиці інциденту: події, оцінка AI, останнє розслідування",
     "ack": "ID — закрити інцидент; кілька: /ack 2,1 або /ack 2 1",
+    "mute": "ID [днів] — не сповіщати про цей пристрій і правило (типово 7 днів)",
+    "unmute": "ID — знову сповіщати",
     "investigate": "ID — AI-розслідування (сильна модель, лише читання бази)",
     "challenge": "ID — друга думка іншої моделі щодо розслідування",
     "deep": "ID — глибше розслідування сильнішою моделлю",
     "help": "ця довідка",
 }
-NEEDS_ID = {"show", "ack", "investigate", "challenge", "deep"}
+NEEDS_ID = {"show", "ack", "mute", "unmute", "investigate", "challenge", "deep"}
+MUTE_DAYS = {"mute7": 7, "mute30": 30, "unmute": 0}  # buttons
 ALIASES = {"розслідуй": "investigate", "start": "help"}
 
 
@@ -36,6 +39,8 @@ def help_text(cfg: dict) -> str:
         "Команди працюють в особистому чаті з ботом і в каналі сповіщень (пишуть лише його адміни).\n"
         "Відповідь на алерт: ID можна не писати («ack», «розслідуй», «/show»).\n\n"
         "Кнопки під алертом:\n✅ Мій — це мій пристрій, закрити\n👤 Гість — гість, закрити\n"
+        "🔕 7 / 30 днів — не сповіщати про такі самі події цього пристрою, навіть якщо тікет закрито; вони далі "
+        "записуються, а погіршення серйозності все одно прийде\n"
         "🔎 Розслідувати — запустити AI-розслідування\n🧠 Глибше — повторити сильнішою моделлю (під звітом)\n"
         "✅ Закрити запропоновані — під тижневим оглядом: закрити всі тікети зі списку «Можна закрити»\n\n"
         "Автоматично:\n• кожен новий інцидент отримує оцінку AI (ризик 1–5, наступний крок)\n"
@@ -131,7 +136,31 @@ def _status(con, cfg: dict) -> str:
         f"Остання подія: {time.strftime('%Y-%m-%d %H:%M', time.localtime(last)) if last else '-'}\n"
         f"AI: сьогодні ${day:.2f}/${b['day']:g}, місяць ${month:.2f}/${b['month']:g}, "
         f"залишок ${max(ai.budget_left(con, cfg, now), 0):.2f}"
+        + "".join(
+            f"\n🔕 до {time.strftime('%d.%m', time.localtime(r['until']))}: {r['incident_id']} {r['title'][:70]}"
+            for r in con.execute(
+                "SELECT m.until, m.incident_id, i.title FROM mutes m JOIN incidents i ON i.id = m.incident_id"
+                " WHERE m.until > ? ORDER BY m.until",
+                (now,),
+            )
+        )
     )
+
+
+def _mute(con, cfg: dict, inc_id: str, days: int, mid: int) -> None:
+    """days = 0 removes the mute. The mute is per rule + device, so it also covers later incidents."""
+    inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
+    if not days:
+        con.execute("DELETE FROM mutes WHERE key = ?", (inc["key"],))
+        return _say(cfg, f"🔔 {inc_id}: сповіщення знову ввімкнено.", mid)
+    until = int(time.time()) + days * 86400
+    con.execute(
+        "INSERT OR REPLACE INTO mutes (key, until, severity, incident_id) VALUES (?, ?, ?, ?)",
+        (inc["key"], until, inc["severity"], inc_id),
+    )
+    btn = {"inline_keyboard": [[{"text": "🔔 Увімкнути", "callback_data": f"unmute:{inc_id}"}]]}
+    day = time.strftime("%d.%m.%Y", time.localtime(until))
+    _say(cfg, f"🔕 {inc_id}: без сповіщень до {day}. Події далі записуються.", mid, btn)
 
 
 def _list(con) -> str:
@@ -162,8 +191,10 @@ def _callback(con, cfg: dict, cb: dict) -> None:
             text += f"\nНе закрив, бо після огляду були нові події: {', '.join(skipped)}"
         _say(cfg, text, mid)
         return
-    if not exists or act not in ("mine", "ok", "guest", "inv", "deep"):
+    if not exists or act not in (*MUTE_DAYS, "mine", "ok", "guest", "inv", "deep"):
         return
+    if act in MUTE_DAYS:
+        return _mute(con, cfg, inc_id, MUTE_DAYS[act], mid)
     if act in ("inv", "deep"):
         investigate_post(con, cfg, inc_id, "investigate" if act == "inv" else "deep", mid=mid)
         return
@@ -217,6 +248,9 @@ def _command(con, cfg: dict, m: dict) -> None:
         return _say(
             cfg, f"Закрито: {', '.join(done) or '—'}" + (f"\nНе знайдено: {', '.join(bad)}" if bad else ""), mid
         )
+    days = 7
+    if cmd == "mute" and refs and (len(refs) > 1 or m.get("reply_to_message")) and refs[-1].isdigit():
+        days = min(max(int(refs.pop()), 1), 365)  # "/mute 7 30", or a reply "/mute 30"
     inc_id = (find_id(con, refs[0]) or refs[0].upper()) if refs else None
     if not inc_id and (rep := (m.get("reply_to_message") or {}).get("message_id")):
         row = con.execute("SELECT incident_id FROM tg_messages WHERE message_id = ?", (rep,)).fetchone()
@@ -225,6 +259,8 @@ def _command(con, cfg: dict, m: dict) -> None:
         return _say(cfg, "Вкажіть ID інциденту або дайте відповідь на алерт.", mid)
     if cmd == "show":
         return _say(cfg, _show(con, inc_id), mid)
+    if cmd in ("mute", "unmute"):
+        return _mute(con, cfg, inc_id, days if cmd == "mute" else 0, mid)
     if cmd == "ack":
         con.execute("UPDATE incidents SET status = 'acked' WHERE id = ?", (inc_id,))
         return _say(cfg, f"{inc_id}: закрито.", mid)
