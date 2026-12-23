@@ -164,9 +164,11 @@ def _text(cfg: dict, inc, extra: str = "", con=None) -> str:
     return text + extra
 
 
-def notify(con, cfg: dict, inc_id: str, extra: str = "") -> None:
+def notify(con, cfg: dict, inc_id: str, extra: str = "", triage: bool = True) -> None:
     inc = con.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,)).fetchone()
-    if not inc["notified"] and inc["ai_risk"] is None and ai.enabled(cfg):  # first alert only, not escalations
+    if (
+        triage and not inc["notified"] and inc["ai_risk"] is None and ai.enabled(cfg)
+    ):  # first alert only, not escalations
         try:
             ai.triage(con, cfg, inc_id, notice=lambda t: _send(cfg, t, "ai"))
         except Exception:  # AI must never block an alert
@@ -178,18 +180,36 @@ def notify(con, cfg: dict, inc_id: str, extra: str = "") -> None:
             con.execute("INSERT OR REPLACE INTO tg_messages (message_id, incident_id) VALUES (?, ?)", (mid, inc_id))
 
 
+RESEND_WAITS = (0, 300, 1800, 7200, 21600)  # seconds since the previous resend; after the last one we give up
+
+
 def resend_pending(con, cfg: dict, now: float | None = None, min_age: int = 120, max_age: int = 86400) -> list[str]:
-    """Re-send open incidents whose first alert never got through (e.g. a network blip), so none is lost."""
+    """Re-send open incidents whose first alert never got through (e.g. a network blip), so none is lost.
+    Attempts are limited and spaced out: a permanent refusal (wrong chat, no rights) must not loop all day."""
     now = now or time.time()
     rows = con.execute(
         "SELECT id, created FROM incidents WHERE notified = 0 AND status = 'open' AND created BETWEEN ? AND ?"
         " ORDER BY created",
         (now - max_age, now - min_age),
     ).fetchall()
+    tried = []
     for r in rows:
+        key = f"resend:{r['id']}"
+        row = con.execute("SELECT value FROM ai_state WHERE key = ?", (key,)).fetchone()
+        n, last = json.loads(row[0]) if row else (0, 0)
+        if n >= len(RESEND_WAITS) or now - last < RESEND_WAITS[n]:
+            continue
+        # stored before sending, so a crash in between counts too
+        con.execute("INSERT OR REPLACE INTO ai_state (key, value) VALUES (?, ?)", (key, json.dumps([n + 1, now])))
         late = time.strftime("%d.%m %H:%M", time.localtime(r["created"]))
-        notify(con, cfg, r["id"], f"\n⏱ Із запізненням: інцидент від {late}, тоді Telegram був недоступний")
-    return [r["id"] for r in rows]
+        extra = f"\n⏱ Із запізненням: інцидент від {late}, тоді Telegram був недоступний"
+        notify(con, cfg, r["id"], extra, triage=n == 0)  # the model gets one more chance, not one per attempt
+        tried.append(r["id"])
+        if con.execute("SELECT notified FROM incidents WHERE id = ?", (r["id"],)).fetchone()[0]:
+            con.execute("DELETE FROM ai_state WHERE key = ?", (key,))
+        elif n + 1 == len(RESEND_WAITS):
+            log.error("alert %s given up after %d resends, see `netsec list`", r["id"], n + 1)
+    return tried
 
 
 def _raise(con, cfg, **kw) -> str:
