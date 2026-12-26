@@ -26,6 +26,7 @@ syslog:
   log_file: null         # UDP mode: also append every datagram here in that format (cut-over from a legacy receiver)
   ignore: ["user monitor"]
   service_users: [monitor, api_read]  # logins by these users are not reported
+  expected: []                       # recorded and closed at once, no alert: "router_login:admin@<MAC>", "rogue_dhcp:<MAC>"
   home_dhcp_servers: [defconf]        # DHCP servers whose "assigned" lines feed new_device
 
 zones:                                # unlisted IPs are "home"
