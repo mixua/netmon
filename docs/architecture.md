@@ -11,6 +11,8 @@
             └────────────────────────────────────┘
 ```
 
+Web hosts run `deploy/netmon-weblog.py` (timer): `NM-WEB` datagrams to the syslog watcher, accepted only from `web.sources`, become `web_*` incidents.
+
 ## Data model (SQLite, `/var/lib/netmon/netmon.db`)
 
 | table | purpose |

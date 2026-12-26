@@ -14,6 +14,10 @@ mikrotik:
 
 escalate:                             # incident kind -> repeat count that makes it critical
   router_login_failure: 5
+  web_login_failure: 5
+
+web:
+  sources: []          # IPs of hosts running deploy/netmon-weblog.py, e.g. [192.0.2.5]
 
 ports:
   gnmap_file: null       # shadow mode: path to an existing scanner's -oG output instead of running nmap

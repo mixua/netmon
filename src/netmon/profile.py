@@ -42,6 +42,7 @@ ZONES = {
     "neighbors": ("сусід", "сусід: пристрій з сусідньої зони, не власника"),
     "iot": ("IoT", "IoT: камери/датчики, мають говорити з мінімумом адрес"),
     "infra": ("інфраструктура", "інфраструктура: роутери/комутатори/NVR, статичні"),
+    "internet": ("інтернет", "інтернет: стороння зовнішня адреса, НЕ пристрій власника"),
 }
 _MAC = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}")
 
@@ -181,7 +182,7 @@ def line(con, cfg: dict, ip: str | None = None, mac: str | None = None) -> str:
 def subject(inc) -> tuple[str | None, str | None]:
     """(mac, ip) when the incident subject is a MAC or an IP (also 'ip:mac', 'user@ip'), else (None, None)."""
     s = inc["key"].split(":", 1)[1]
-    if m := _MAC.search(s):
+    if not inc["key"].startswith("web_") and (m := _MAC.search(s)):  # IPv6 can look like a MAC
         return m.group(0).upper(), None
     mac = inc["mac"] if "mac" in inc.keys() else None  # noqa: SIM118  (sqlite3.Row has no `in` for keys)
     s = s.rsplit("@", 1)[-1]  # router_login: the suspect is where the login came from
