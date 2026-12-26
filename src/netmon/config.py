@@ -17,6 +17,7 @@ DEFAULTS = {
         "log_file": None,
         "ignore": ["user monitor"],
         "service_users": ["monitor", "api_read"],
+        "expected": [],
         "home_dhcp_servers": ["defconf"],
     },
     "web": {"sources": []},  # hosts allowed to send NM-WEB lines

@@ -962,6 +962,22 @@ def _web(con, cfg: dict, src: str, msg: str, names: dict, now: float | None) -> 
     return inc_id
 
 
+def _known(con, cfg: dict, what: str, **kw) -> str:
+    """Like _raise, but an event the owner listed in syslog.expected is recorded, closed at once and not sent."""
+    if what.lower() not in {x.lower() for x in cfg["syslog"]["expected"]}:
+        return _raise(con, cfg, **kw)
+    now = kw["now"] if kw["now"] is not None else time.time()
+    # one closed incident per day collects the repeats
+    con.execute(
+        "UPDATE incidents SET status = 'open' WHERE key = ? AND resolution = 'expected' AND last_seen >= ?",
+        (f"{kw['kind']}:{kw['subject']}", now - 86400),
+    )
+    inc_id, _ = db.record(con, **{**kw, "window": 86400, "severity": "low"})
+    con.execute("UPDATE incidents SET status = 'acked', resolution = 'expected' WHERE id = ?", (inc_id,))
+    log.info("%s expected, closed", inc_id)
+    return inc_id
+
+
 def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) -> str | None:
     sc, names = cfg["syslog"], _names(con, cfg)
     if msg.startswith("NM-WEB "):  # first and final: untrusted text must never reach the router rules
@@ -975,9 +991,10 @@ def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) 
         if user in sc["service_users"]:
             return None
         title = f"Вхід у роутер {router}: {user} з {db.name_of(con, frm, names)} через {via}"
-        return _raise(
+        return _known(
             con,
             cfg,
+            f"router_login:{user}@{db.current_mac(con, frm)}",
             kind="router_login",
             subject=f"{user}@{frm}",
             data={"line": msg},
@@ -988,9 +1005,10 @@ def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) 
     if m := syslog.ROGUE_DHCP.search(msg):
         mac = m.group(1).rstrip(",").upper()
         title = f"Сторонній DHCP-сервер (роутер {router}): MAC {mac}, IP {m.group(2)}"
-        return _raise(
-            con, cfg, kind="rogue_dhcp", subject=mac, data={"line": msg}, severity="critical", title=title, **kw
-        )
+        return _known(
+            con, cfg, f"rogue_dhcp:{mac}", kind="rogue_dhcp", subject=mac, data={"line": msg},
+            severity="critical", title=title, **kw,
+        )  # fmt: skip
     if "NM-PUB2HOME" in msg and (m := syslog.PUB2HOME.search(msg)):
         sip, _, dst, dport = m.groups()
         mac, proto = syslog.SRC_MAC.search(msg), syslog.PROTO.search(msg)

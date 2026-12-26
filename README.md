@@ -174,6 +174,13 @@ Then add it to Claude Code (placeholders):
 claude mcp add --scope user netmon -- ssh -i ~/.ssh/netmon_mcp -o IdentitiesOnly=yes <monitor-host>
 ```
 
+### Expected events
+
+`syslog.expected` lists events that are normal for a given device, by MAC: `router_login:admin@<MAC>` (the owner's own
+logins) and `rogue_dhcp:<MAC>` (e.g. an old Docker Desktop that leaks its internal DHCP). They are recorded and closed
+at once without an alert or a model call. Failed logins and the same events from any other device still alert.
+A MAC can be forged by a device already on the LAN, so list only what you really expect.
+
 ### GitHub issues
 
 With `github.repo` and `NETMON_GITHUB_TOKEN` set, `netsec github` (`netsec-github.timer`, every 5 minutes) keeps one issue
