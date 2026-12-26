@@ -18,6 +18,11 @@ TS = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d) 
 # status is anchored to the end: the path may contain spaces, nginx escapes quotes in the agent
 ACCESS = re.compile(r'\d{4}-\d\d-\d\dT[\d:]{8}[+-]\d\d:\d\d \S+ [A-Z]+ (.*) (\d{3}) \d+ "[^"]*"$')
 NGINX_ERR = re.compile(r"\d{4}/\d\d/\d\d [\d:]{8} \[(?:error|crit|alert|emerg)\]")
+# a visitor opened a folder without an index page; for "/" itself it is a real failure
+CLOSED_DIR = re.compile(
+    r'\S+ \S+ \[error\] \S+ \*\d+ directory index of "[^"]*" is forbidden, '
+    r'client: \S+, server: [^,]*, request: "[A-Z]+ /[^ ?]'
+)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 BAN = re.compile(
     r"[^\[]*\[homeassistant\.components\.http\.ban\] Login attempt or request with invalid authentication from "
@@ -58,7 +63,9 @@ def parse_nginx(name: str, lines: list[str]) -> list[str]:
                 errors.append(f"{status} {path}")
             elif status == 404:
                 not_found[path] = None
-        elif NGINX_ERR.match(line) and "No such file" not in line and "open()" not in line:
+        elif (
+            NGINX_ERR.match(line) and "No such file" not in line and "open()" not in line and not CLOSED_DIR.match(line)
+        ):
             errors.append(line)
     out = [message("error", name, f"{len(errors)} {errors[0]}")] if errors else []
     if len(not_found) >= SCAN_PATHS:  # scanners ask for .js too, so nothing is "missing" then

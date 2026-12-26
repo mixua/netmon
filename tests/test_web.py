@@ -46,6 +46,21 @@ def test_nginx_parsing():
     assert weblog.message("error", "site", "a\x00\n\x1b" + "b" * 400) == "NM-WEB error site a" + "b" * 299
 
 
+def test_nginx_closed_folder_is_not_an_error():
+    def closed(path):
+        return (
+            f'2026/12/26 14:35:20 [error] 7#7: *2 directory index of "/site{path}" is forbidden, '
+            f'client: 192.0.2.4, server: , request: "GET {path} HTTP/1.1", host: "example.org"'
+        )
+
+    assert weblog.parse_nginx("site", [closed("/img/")]) == []
+    assert weblog.parse_nginx("site", [closed("/")])  # the home page is gone
+    forged = (
+        '2026/12/26 14:35:20 [error] 7#7: *2 upstream timed out, request: "GET /directory index of "/x/" is forbidden"'
+    )
+    assert weblog.parse_nginx("site", [forged])
+
+
 def test_homeassistant_parsing_ignores_forged_agent():
     forged = BAN.replace("192.0.2.9", "198.51.100.66")
     lines = [
