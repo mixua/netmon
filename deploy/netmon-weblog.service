@@ -1,0 +1,8 @@
+[Unit]
+Description=netmon: report web container problems
+After=docker.service
+
+[Service]
+Type=oneshot
+StateDirectory=netmon-weblog
+ExecStart=/usr/bin/python3 /opt/netmon/bin/netmon-weblog.py

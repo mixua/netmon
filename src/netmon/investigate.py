@@ -7,7 +7,7 @@ import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from . import ai, pipeline, profile
+from . import ai, config, pipeline, profile
 from .collectors import archer, cudy, mikrotik, probe
 
 log = logging.getLogger("netmon")
@@ -264,7 +264,7 @@ def live(con, cfg: dict, inc, budget_s: float = 15, now: float | None = None) ->
     now = time.time() if now is None else now
     mac, ip, _ = _who(con, inc)
     mt, checks = cfg["mikrotik"], {}
-    if ip:
+    if ip and config.zone_of(cfg, ip) != "internet":  # never probe a stranger
         ports = [
             r[0] for r in con.execute("SELECT port FROM ports WHERE ip = ? ORDER BY last_seen DESC LIMIT 3", (ip,))
         ]

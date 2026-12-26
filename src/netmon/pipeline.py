@@ -173,7 +173,7 @@ def _edit(cfg: dict, message_id: int, text: str, markup=None, chat: str | None =
 
 def _keyboard(inc_id: str, rule: str | None = None) -> dict:
     btn = [
-        ("✅ Ок", "ok") if rule == "availability" else ("✅ Мій", "mine"),
+        ("✅ Ок", "ok") if rule == "availability" or (rule or "").startswith("web_") else ("✅ Мій", "mine"),
         ("👤 Гість", "guest"),
         ("🔎 Розслідувати", "inv"),
     ]
@@ -905,8 +905,67 @@ def collect_once(con, cfg: dict, now: float | None = None) -> list[str]:
     return raised
 
 
+_WEB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+# kind from netmon-weblog -> incident rule, severity, dedup window
+_WEB = {
+    "down": ("web_down", "high", 86400),
+    "restart": ("web_restart", "medium", 86400),
+    "error": ("web_error", "medium", 21600),
+    "missing": ("web_missing", "low", 86400),
+    "scan": ("web_scan", "medium", 21600),
+    "login": ("web_login_failure", "medium", 3600),
+}
+
+
+def _web(con, cfg: dict, src: str, msg: str, names: dict, now: float | None) -> str | None:
+    """`NM-WEB <kind> <container> <detail>`; detail carries paths from strangers: data only."""
+    _, kind, name, detail = [*msg.split(" ", 3), "", "", ""][:4]
+    if kind not in _WEB or not _WEB_NAME.fullmatch(name):
+        return None
+    rule, sev, window = _WEB[kind]
+    detail, subject = detail[:300], name
+    head, _, rest = detail.partition(" ")
+    if kind == "down":
+        title = f"Контейнер {name} не працює ({detail}) на {db.name_of(con, src, names)}"
+    elif kind == "restart":
+        oom = detail == "oom=true"
+        sev = "high" if oom else sev
+        title = f"Контейнер {name} перезапустився" + (" (забракло пам'яті)" if oom else "")
+    elif kind == "error":
+        title = f"Помилки в контейнері {name} ({head}): {rest}"
+    elif kind == "missing":
+        title = f"Відсутні файли на {name}: {detail}"
+    elif kind == "scan":
+        title = f"Сканування {name}: {head} неіснуючих адрес, напр. {rest}"
+    else:
+        try:
+            ip = str(ipaddress.ip_address(head))
+        except ValueError:
+            return None
+        if "%" in ip:  # an IPv6 scope id is free text
+            return None
+        subject, title = f"{name}@{ip}", f"Невдалий вхід у {name} з {ip}"
+    inc_id = _raise(
+        con,
+        cfg,
+        source="web",
+        kind=rule,
+        subject=subject,
+        data={"host": src, "detail": detail},
+        severity=sev,
+        title=title,
+        window=window,
+        now=now,
+    )
+    if sev == "high":  # an OOM restart merged into an earlier plain one must not stay medium
+        con.execute("UPDATE incidents SET severity = 'high' WHERE id = ? AND severity = 'medium'", (inc_id,))
+    return inc_id
+
+
 def handle_syslog(con, cfg: dict, src: str, msg: str, now: float | None = None) -> str | None:
     sc, names = cfg["syslog"], _names(con, cfg)
+    if msg.startswith("NM-WEB "):  # first and final: untrusted text must never reach the router rules
+        return _web(con, cfg, src, msg, names, now) if src in cfg["web"]["sources"] else None
     if syslog.ignored(msg, sc["ignore"]):
         return None
     router = db.name_of(con, src, names)

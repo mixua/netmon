@@ -9,7 +9,7 @@ DEFAULTS = {
     "home_net": None,
     "names": {},
     "mikrotik": {"user": "monitor", "key": None, "routers": [], "iot_dst_list": "IOT-DST"},
-    "escalate": {"router_login_failure": 5},
+    "escalate": {"router_login_failure": 5, "web_login_failure": 5},
     "ports": {"gnmap_file": None, "exclude": [], "nmap_args": ["-F", "--open", "-n"]},
     "syslog": {
         "listen": "0.0.0.0:5514",
@@ -19,6 +19,7 @@ DEFAULTS = {
         "service_users": ["monitor", "api_read"],
         "home_dhcp_servers": ["defconf"],
     },
+    "web": {"sources": []},  # hosts allowed to send NM-WEB lines
     "directory": {"file": None, "max_age": 86400, "admin_url": None},
     "inventory": {"file": None, "max_age": 86400},
     "profile": {"iot_wifi_only": False},
@@ -73,13 +74,23 @@ def _in_nets(ip: str, items: list) -> bool:
     return False
 
 
+def _is_global(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
+
+
 def zone_of(cfg: dict, ip: str) -> str:
+    in_home = _in_nets(ip, [cfg["home_net"]]) if cfg["home_net"] else False
+    if not in_home and _is_global(ip) and not any(ip in cfg["zones"][z] for z in ("iot", "infra")):
+        if not _in_nets(ip, cfg["zones"].get("neighbors") or []):
+            return "internet"  # a stranger's address is not the owner's device
     if z := next((z for z in ("iot", "infra") if ip in cfg["zones"][z]), None):
         return z
     if nb := cfg["zones"].get("neighbors"):  # explicit list wins; the directory heuristic is only a fallback
         return "neighbors" if _in_nets(ip, nb) else "home"
     from . import directory
 
-    in_home = _in_nets(ip, [cfg["home_net"]]) if cfg["home_net"] else False
     e = directory.by_ip(cfg, ip) if in_home else None
     return "neighbors" if e and e.get("active", True) else "home"

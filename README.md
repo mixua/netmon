@@ -35,6 +35,8 @@ a Telegram bot and an MCP server. See [docs/architecture.md](docs/architecture.m
 | `device_swapped` / `camera_moved` | Dahua NVR JSON-RPC (read-only) | a channel's camera serial/MAC or address changes |
 | `firmware_changed` | Dahua NVR JSON-RPC (read-only) | NVR firmware version changes |
 | Wi-Fi inventory | TP-Link Archer C80, Cudy APs via LuCI, `NETMON_CUDY_PASSWORD` (read-only) | which AP/band each client uses (`netsec devices`) |
+| `web_down` / `web_restart` / `web_error` / `web_missing` / `web_scan` | `netmon-weblog.py` on a web host | a container is not running, restarted (high on OOM), logs 5xx/errors, misses asset files, or is scanned |
+| `web_login_failure` | `netmon-weblog.py` (Home Assistant log) | failed login; critical after `escalate.web_login_failure` repeats |
 | `neighbor_extra_mac` / `neighbor_new_mac` | airOS bridge MAC table | more MACs than allowed, or a new one, behind a radio bridge |
 
 `new_port` is high severity on `zones.iot` hosts; new ports >= 49152 (dynamic, e.g. phones) on other hosts are stored but not alerted.
@@ -135,6 +137,21 @@ systemctl daemon-reload && systemctl enable --now netmon-apjournal.timer
 ```
 
 The next `netsec collect` ingests it into `wifi_events` (30 days) and `wifi_clients`.
+
+#### Web containers
+
+On each host with web containers (docker, Python 3.11+) a root timer sends their problems to the syslog watcher:
+
+```
+install -D -m755 deploy/netmon-weblog.py /opt/netmon/bin/netmon-weblog.py
+install -m644 deploy/netmon-weblog.service deploy/netmon-weblog.timer /etc/systemd/system/
+echo '{"netmon": "192.0.2.5:5514", "containers": {"site": "nginx", "ha": "homeassistant"}}' >/etc/netmon-weblog.json
+systemctl daemon-reload && systemctl enable --now netmon-weblog.timer
+```
+
+Add the address these datagrams come from to `web.sources` in the netmon config, otherwise they are dropped. The
+nginx access log format must be `$time_iso8601 $remote_addr $request_method $request_uri $status $body_bytes_sent
+"$http_user_agent"`.
 
 ### MCP server
 

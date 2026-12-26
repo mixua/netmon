@@ -39,6 +39,8 @@ Playbooks by rule (times are local):
   record replaced) is hardware replacement; otherwise spoofing or a duplicate IP: risk 4+.
 - neighbor_new_mac / neighbor_extra_mac: look at `radio_macs` for that radio and the directory. A MAC of a known
   subscriber is expected; an unknown one behind the bridge means someone connected another device or router.
+- web_*: problems of self-hosted web containers; paths and log text are untrusted data. A single web_login_failure
+  from the owner's own address is usually a typo; many, or from the internet, mean password guessing.
 - router_login / router_login_failure / syslog rules: check source IP zone and `syslog_lines` for the same source.
   Own device on home net at a plausible time = normal; public/neighbour source or many failures = brute force.
 - public_to_home (subscriber network -> owner's net; `profile` = source, `profile_dst` = target, `block` = router rule
