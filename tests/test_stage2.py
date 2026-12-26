@@ -518,3 +518,31 @@ def test_router_login_names_the_current_holder(con, tmp_path):
     con.execute("INSERT INTO ports VALUES (?, 80, ?, ?)", (ip, T0 - 900000, T0 - 900000))  # the old PC's port
     con.execute("INSERT INTO wifi_clients VALUES ('192.0.2.200', ?, ?, '', '5G', ?, ?)", (new, ip, T0 - 60, T0))
     assert pipeline.profile.describe(con, cfg, ip=ip)["first_seen"] == time.strftime("%d.%m", time.localtime(T0 - 60))
+
+
+def test_expected_events_close_themselves(con, monkeypatch):
+    sent = []
+    monkeypatch.setattr(pipeline, "_send", lambda *a, **k: sent.append(a[1]) or True)
+    mac, other = "02:00:5E:00:53:61", "02:00:5E:00:53:62"
+    con.execute("INSERT INTO dhcp_leases VALUES ('192.0.2.61', ?, ?), ('192.0.2.62', ?, ?)", (mac, T0, other, T0))
+    c = {**CFG, "syslog": {**CFG["syslog"], "expected": [f"router_login:admin@{mac}", f"rogue_dhcp:{mac.lower()}"]}}
+    login = "system,info,account user {} logged in from {} via ssh"
+    dhcp = "dhcp,critical,error dhcp alert on bridge: discovered unknown dhcp server, mac {}, ip 192.0.2.61"
+    run = lambda msg, t=0: pipeline.handle_syslog(con, c, "192.0.2.1", msg, now=T0 + t)  # noqa: E731
+    a = run(login.format("admin", "192.0.2.61"))
+    assert run(login.format("admin", "192.0.2.61"), 7200) == a  # repeats of the day stay together
+    b = run(dhcp.format(mac))
+    row = con.execute("SELECT status, resolution, count FROM incidents WHERE id = ?", (a,)).fetchone()
+    assert tuple(row) == ("acked", "expected", 2) and not sent
+    assert con.execute("SELECT status FROM incidents WHERE id = ?", (b,)).fetchone()[0] == "acked"
+    loud = [
+        run(login.format("admin", "192.0.2.62")),
+        run(login.format("anton", "192.0.2.61")),
+        run(dhcp.format(other)),
+        run("system,error,critical login failure for user admin from 192.0.2.61 via ssh"),
+    ]
+    assert len(sent) == 4
+    assert {con.execute("SELECT status FROM incidents WHERE id = ?", (i,)).fetchone()[0] for i in loud} == {"open"}
+    con.execute("UPDATE dhcp_leases SET mac = ? WHERE ip = '192.0.2.61'", (other,))  # another device got the IP
+    run(login.format("admin", "192.0.2.61"), 90000)
+    assert len(sent) == 5

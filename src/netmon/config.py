@@ -17,6 +17,7 @@ DEFAULTS = {
         "log_file": None,
         "ignore": ["user monitor"],
         "service_users": ["monitor", "api_read"],
+        "expected": [],
         "home_dhcp_servers": ["defconf"],
     },
     "directory": {"file": None, "max_age": 86400, "admin_url": None},
